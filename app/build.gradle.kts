@@ -10,8 +10,8 @@ android {
         applicationId = "com.termide"
         minSdk = 24
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 5
+        versionName = "0.5"
 
         // 只做 arm64：内嵌的 JDK / Termux 用户态 / SDK 工具都是 aarch64 的 ELF
         ndk {
@@ -41,6 +41,15 @@ android {
             useLegacyPackaging = true
             keepDebugSymbols += setOf("**/lib*.so")
         }
+    }
+
+    androidResources {
+        /*
+         * 资产里的 5 个 zip（JDK / Gradle / SDK / m2）本身已经是 deflate 过的，
+         * 让 aapt2 再压一遍既慢又几乎不省空间；关掉之后还快一点：
+         * 首装时 AssetManager 直接从 APK 里流式读，不用边解压边解压。
+         */
+        noCompress += listOf("zip")
     }
 
     lint {

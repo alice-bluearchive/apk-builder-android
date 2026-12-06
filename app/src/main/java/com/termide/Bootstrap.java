@@ -13,6 +13,7 @@ import java.io.ByteArrayOutputStream;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.regex.Matcher;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -29,6 +30,8 @@ import java.util.zip.ZipInputStream;
  *   termux.zip  Termux 用户态（bash + 少量 coreutils），42 个条目
  *   jdk.zip     JDK 17（HotSpot + libjvm.so），解压到 files/jre
  *   sdk.zip     Android SDK 骨架（platforms/android-35 + build-tools 占位）
+ *   gradle.part*.zip  Gradle 8.11.1 发行版（按目录切两卷，避开单文件上限）
+ *   m2*.zip     离线 Maven 仓库：AGP 8.7.2 + 它依赖的构建工具链 + androidx
  */
 public final class Bootstrap {
 
@@ -36,6 +39,17 @@ public final class Bootstrap {
 
     /** 用户态版本号：termux.zip 内容变了就加一，触发重新解压 */
     private static final String USR_VERSION = "1";
+    /** SDK 骨架版本号：2 = platforms 里补上了 core-for-system-modules.jar（source 9+ 编译必需） */
+    private static final String SDK_VERSION = "2";
+
+    /** Gradle 发行版目录名，跟 zip 里的顶层一致 */
+    private static final String GRADLE_DIR = "gradle-8.11.1";
+    /** 137 MB 的发行版切成两卷；解到同一个目录，条目互不重叠 */
+    private static final String[] GRADLE_PARTS = {"gradle.part1.zip", "gradle.part2.zip"};
+    /** 离线仓库：AGP 本体 + 构建工具 + androidx 依赖，三卷的目录也是互不重叠 */
+    private static final String[] M2_PARTS = {"m2agp.part1.zip", "m2agp.part2.zip", "m2.zip"};
+    /** 写进 gradle 启动脚本的幂等标记 */
+    private static final String PATCH_MARK = "# TermIDE: 内置用户态没有 tr，改写成等价的 bash 单行";
 
     public interface Progress {
         void line(String text);
@@ -46,7 +60,10 @@ public final class Bootstrap {
     private final File prefix;     // files/usr
     private final File jre;        // files/jre
     private final File sdk;        // files/sdk
+    private final File gradleHome; // files/gradle/gradle-8.11.1
+    private final File m2;         // files/m2
     private final File home;       // files/home
+    private final File gradleUser; // files/home/.gradle
     private final File tmp;        // files/tmp
     private final File nativeDir;
 
@@ -58,7 +75,10 @@ public final class Bootstrap {
         this.prefix = new File(files, "usr");
         this.jre = new File(files, "jre");
         this.sdk = new File(files, "sdk");
+        this.gradleHome = new File(new File(files, "gradle"), GRADLE_DIR);
+        this.m2 = new File(files, "m2");
         this.home = new File(files, "home");
+        this.gradleUser = new File(home, ".gradle");
         this.tmp = new File(files, "tmp");
         this.nativeDir = new File(ctx.getApplicationInfo().nativeLibraryDir);
     }
@@ -91,6 +111,16 @@ public final class Bootstrap {
         return sdk;
     }
 
+    /** Gradle 的 bin/gradle 所在（$GRADLE_HOME） */
+    public File getGradleHome() {
+        return gradleHome;
+    }
+
+    /** 给 AGP 用的 aapt2：build-tools 里的软链，指向 nativeLibraryDir 的真二进制 */
+    public File aapt2() {
+        return new File(sdk, "build-tools/34.0.0/aapt2");
+    }
+
     /** 成功返回 null，失败返回可读原因 */
     public String run(Progress p) {
         try {
@@ -98,11 +128,15 @@ public final class Bootstrap {
             stepUserland(p);
             stepJre(p);
             stepSdk(p);
+            stepGradle(p);
+            stepRepos(p);
             stepLinks(p);
+            stepGradleConfig(p);
+            stepSample(p);
             stepEnv();
             stepBashrc();
             p.line("");
-            p.line("\u001b[38;5;114m✓\u001b[0m 就绪：bash · git · java · javac · aapt2");
+            p.line("\u001b[38;5;114m✓\u001b[0m 就绪：bash · git · java · javac · gradle · aapt2");
             return null;
         } catch (Exception e) {
             Log.e(TAG, "bootstrap failed", e);
@@ -194,12 +228,23 @@ public final class Bootstrap {
 
     private void stepSdk(Progress p) throws Exception {
         File jar = new File(sdk, "platforms/android-35/android.jar");
-        if (!jar.isFile()) {
+        File core = new File(sdk, "platforms/android-35/core-for-system-modules.jar");
+        File verFile = new File(files, ".sdk-ver");
+
+        /*
+         * core-for-system-modules.jar 不能少：source/target >= 9 时 AGP 会跑
+         * JdkImageTransform，拿它拼出 Android 的 system modules 镜像，缺了直接
+         * "Execution failed for JdkImageTransform"。它不在最开始的骨架里，所以
+         * 老安装（.sdk-ver 还是 1）必须重解一次。
+         */
+        boolean ok = jar.isFile() && core.isFile() && SDK_VERSION.equals(readText(verFile).trim());
+        if (!ok) {
             p.line("› 解压 Android SDK 骨架…");
             Fs.deleteTree(sdk);
             //noinspection ResultOfMethodCallIgnored
             sdk.mkdirs();
             Fs.unzip(ctx.getAssets().open("sdk.zip"), sdk, null);
+            writeText(verFile, SDK_VERSION);
         }
     }
 
@@ -211,6 +256,259 @@ public final class Bootstrap {
                 //noinspection ResultOfMethodCallIgnored
                 f.setExecutable(true, false);
             }
+        }
+    }
+
+    // ---------------- Gradle + 离线仓库 ----------------
+
+    /**
+     * Gradle 8.11.1 发行版。整套东西（bin/gradle 脚本 + lib 下上百个 jar）必须原样落地：
+     * Gradle 自己用相对路径推算 lib，不能像 coreutils 那样平铺到 nativeLibraryDir。
+     *
+     * 脚本本身不用可执行位 —— 它是被 bash 读进去执行的（$PREFIX/bin/gradle 那个软链
+     * 指向 shim，shim 再 exec bash），所以 data 目录不允许 exec 这条限制绕得过去。
+     */
+    private void stepGradle(Progress p) throws Exception {
+        /*
+         * 两个文件都齐才算解压完整：bin/gradle 是脚本，lib 里的 launcher jar 是那上百个
+         * jar 的代表。只看 bin/gradle 的话，上次解压中途被杀（比如用户划掉 App）
+         * 会留下半棵树，后面 gradle 报 "Could not find gradle-launcher" 很难定位。
+         */
+        if (new File(gradleHome, "bin/gradle").isFile()
+                && new File(gradleHome, "lib/gradle-launcher-8.11.1.jar").isFile()) {
+            return;
+        }
+
+        requireSpace(320, "Gradle");
+        p.line("› 解压 Gradle 8.11.1（约 146 MB，首次稍慢）…");
+        File root = new File(files, "gradle");
+        Fs.deleteTree(root);
+        //noinspection ResultOfMethodCallIgnored
+        root.mkdirs();
+        for (String part : GRADLE_PARTS) {
+            unzipAsset(part, root, p);
+        }
+    }
+
+    /**
+     * 离线 Maven 仓库。AGP 在构建时要解析 com.android.tools.build:gradle 和它那一大串
+     * 工具链依赖（sdklib / builder / r8 / apksig…），再加上项目常引的 androidx。
+     * 真机基本不可能稳定地连 maven.google.com，所以整套塞进 APK，构建前由 init.d
+     * 脚本把仓库挂到所有仓库列表最前面。
+     */
+    private void stepRepos(Progress p) throws Exception {
+        if (new File(m2, "com/android/tools/build/gradle").isDirectory()) return;
+
+        requireSpace(200, "离线仓库");
+        p.line("› 解压离线 Maven 仓库（AGP + androidx，约 143 MB）…");
+        Fs.deleteTree(m2);
+        //noinspection ResultOfMethodCallIgnored
+        m2.mkdirs();
+        for (String part : M2_PARTS) {
+            unzipAsset(part, m2, p);
+        }
+    }
+
+    private void unzipAsset(String asset, File dest, Progress p) throws IOException {
+        final long[] last = {0};
+        Fs.unzip(ctx.getAssets().open(asset), dest, (name, files, bytes) -> {
+            if (bytes - last[0] >= 24L * 1024 * 1024) {
+                last[0] = bytes;
+                p.line("   " + (bytes / 1024 / 1024) + " MB");
+            }
+        });
+    }
+
+    /**
+     * 写 $GRADLE_USER_HOME 下的两份配置，并给启动脚本打补丁。每次启动都重写：
+     * 里面的路径（jre / sdk / m2）跟着安装目录变，覆盖安装后旧值就失效了。
+     */
+    private void stepGradleConfig(Progress p) throws IOException {
+        //noinspection ResultOfMethodCallIgnored
+        gradleUser.mkdirs();
+
+        StringBuilder g = new StringBuilder();
+        g.append("# 由 TermIDE 生成，每次启动重写；自定义配置请写进工程的 gradle.properties\n");
+        g.append("org.gradle.daemon=false\n");          // 沙箱里 fork daemon + localhost socket 不值得
+        g.append("org.gradle.native=false\n");           // Gradle 自带的 native-platform 是 glibc 的，bionic 上 dlopen 会失败
+        /*
+         * -Xmx 必须给足：daemon 关掉后构建就跑在这个 JVM 里，Gradle 脚本默认的
+         * -Xmx64m 只够 launcher，AGP 解析 + dex 一定 OOM。
+         */
+        g.append("org.gradle.jvmargs=-Xmx1024m -Xms64m -Dorg.gradle.native=false -Dfile.encoding=UTF-8\n");
+        g.append("android.useAndroidX=true\n");
+        g.append("android.builder.sdkDownload=false\n");
+        /*
+         * AGP 默认从 Maven 拉 aapt2 的 linux-x86_64 包，aarch64 上跑不起来。
+         * 指到 build-tools 里那条软链（→ nativeLibraryDir/libaapt2.so）后，
+         * AGP 会完全跳过 Maven 解析。
+         */
+        g.append("android.aapt2FromMavenOverride=").append(aapt2().getAbsolutePath()).append('\n');
+        g.append("android.javaCompile.suppressSourceTargetDeprecationWarning=true\n");
+        writeText(new File(gradleUser, "gradle.properties"), g.toString());
+
+        writeOfflineInitScript();
+        patchGradleScript();
+        p.line("› Gradle 离线仓库已挂载：" + m2.getAbsolutePath());
+    }
+
+    /**
+     * init.d 是 Gradle 的自动钩子：放进去的脚本每次构建前都会 apply，
+     * 于是既不用改用户工程的 settings.gradle，也不用给命令加 --init-script ——
+     * 终端里随手敲 gradle 就能命中内置仓库。
+     *
+     * metadataSources 只留 mavenPom + artifact：本地目录没有 maven-metadata.xml，
+     * 让 Gradle 去猜版本会退化成目录扫描，慢且会报 "dynamic version" 的警告。
+     */
+    private void writeOfflineInitScript() throws IOException {
+        String dir = m2.getAbsolutePath().replace("\\", "\\\\");
+        String body =
+                "// 由 TermIDE 生成：把内置离线仓库挂到所有仓库列表最前面\n"
+                        + "def repoDir = new File('" + dir + "')\n"
+                        + "settingsEvaluated { settings ->\n"
+                        + "    settings.pluginManagement.repositories {\n"
+                        + "        maven { url = repoDir.toURI(); metadataSources { mavenPom(); artifact() } }\n"
+                        + "    }\n"
+                        + "}\n"
+                        + "allprojects { proj ->\n"
+                        + "    proj.buildscript.repositories {\n"
+                        + "        maven { url = repoDir.toURI(); metadataSources { mavenPom(); artifact() } }\n"
+                        + "    }\n"
+                        + "    proj.repositories {\n"
+                        + "        maven { url = repoDir.toURI(); metadataSources { mavenPom(); artifact() } }\n"
+                        + "    }\n"
+                        + "}\n";
+        writeText(new File(gradleUser, "init.d/00-offline-repos.gradle"), body);
+    }
+
+    /**
+     * 给 Gradle 启动脚本打补丁（幂等）。
+     *
+     * 脚本末尾用 `printf | xargs | sed | tr` 把 DEFAULT_JVM_OPTS / JAVA_OPTS / GRADLE_OPTS
+     * 拆成参数列表。内置用户态没有 tr（GNU coreutils 那套被裁过），缺了它整条命令
+     * 返回空，GRADLE_OPTS 里的 -Xmx 被静默丢掉 —— 构建退回 -Xmx64m，跑几十个任务就
+     * OOM，报错还看着像内存泄漏。
+     *
+     * 那段的实质只是「按空白拆开、去掉引号、再拼给 java」，bash 的 eval 一步就够：
+     *   eval "set -- $DEFAULT_JVM_OPTS $JAVA_OPTS $GRADLE_OPTS" '"$@"'
+     * 双引号内变量先展开（引号字符留在串里），eval 再解析一次把它们去掉。
+     */
+    private void patchGradleScript() {
+        File f = new File(gradleHome, "bin/gradle");
+        if (!f.isFile()) return;
+        try {
+            String s = readAll(new FileInputStream(f));
+            if (s.contains(PATCH_MARK)) return;
+
+            String repl = Matcher.quoteReplacement(PATCH_MARK + "\n"
+                    + "eval \"set -- $DEFAULT_JVM_OPTS $JAVA_OPTS $GRADLE_OPTS\" '\"$@\"'");
+            String patched = s.replaceAll("(?s)eval \"set -- \\$\\(.*?\\)\" '\"\\$@\"'", repl);
+            if (patched.equals(s)) {
+                Log.w(TAG, "gradle 启动脚本没匹配到参数拼接段，保持原样");
+                return;
+            }
+            // uname 在 /system/bin 里有，但脚本里那句 case 会把它当命令名打印，补个重定向
+            patched = patched.replace("case \"$( uname )\" in", "case \"$( uname 2>/dev/null )\" in");
+            // 脚本只被 bash 读，不会被 exec，重写后不用恢复可执行位
+            writeText(f, patched);
+            Log.i(TAG, "已修补 gradle 启动脚本");
+        } catch (IOException e) {
+            Log.w(TAG, "修补 gradle 启动脚本失败", e);
+        }
+    }
+
+    /**
+     * 内置示例工程 ~/hello，装完不用自己搭工程就能验证整条链路：
+     *   cd ~/hello && gradle assembleDebug
+     * 产物落在 app/build/outputs/apk/debug/app-debug.apk。
+     *
+     * 工程里不写任何仓库声明 —— AGP 和 androidx 全由 $GRADLE_USER_HOME/init.d 里
+     * 那个脚本挂上去，这也是判断「离线仓库是否生效」最直接的信号。
+     */
+    private void stepSample(Progress p) throws IOException {
+        File dir = new File(home, "hello");
+        if (new File(dir, "app/src/main/AndroidManifest.xml").isFile()) return;
+
+        writeText(new File(dir, "settings.gradle"),
+                "rootProject.name = 'hello'\n"
+                        + "include ':app'\n");
+
+        writeText(new File(dir, "build.gradle"),
+                "plugins {\n"
+                        + "    id 'com.android.application' version '8.7.2' apply false\n"
+                        + "}\n");
+
+        writeText(new File(dir, "gradle.properties"),
+                "# 仓库由 TermIDE 的 init.d 脚本注入，这里不需要写 repositories\n"
+                        + "android.useAndroidX=true\n");
+
+        writeText(new File(dir, "app/build.gradle"),
+                "plugins { id 'com.android.application' }\n"
+                        + "\n"
+                        + "android {\n"
+                        + "    namespace 'com.hello'\n"
+                        + "    compileSdk 35\n"
+                        + "    buildToolsVersion '34.0.0'\n"
+                        + "\n"
+                        + "    defaultConfig {\n"
+                        + "        applicationId 'com.hello'\n"
+                        + "        minSdk 24\n"
+                        + "        targetSdk 35\n"
+                        + "        versionCode 1\n"
+                        + "        versionName '1.0'\n"
+                        + "    }\n"
+                        + "\n"
+                        + "    compileOptions {\n"
+                        + "        sourceCompatibility JavaVersion.VERSION_17\n"
+                        + "        targetCompatibility JavaVersion.VERSION_17\n"
+                        + "    }\n"
+                        + "}\n");
+
+        writeText(new File(dir, "app/src/main/AndroidManifest.xml"),
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                        + "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
+                        + "    <application android:label=\"@string/app_name\">\n"
+                        + "        <activity android:name=\".MainActivity\" android:exported=\"true\">\n"
+                        + "            <intent-filter>\n"
+                        + "                <action android:name=\"android.intent.action.MAIN\" />\n"
+                        + "                <category android:name=\"android.intent.category.LAUNCHER\" />\n"
+                        + "            </intent-filter>\n"
+                        + "        </activity>\n"
+                        + "    </application>\n"
+                        + "</manifest>\n");
+
+        writeText(new File(dir, "app/src/main/res/values/strings.xml"),
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                        + "<resources>\n"
+                        + "    <string name=\"app_name\">Hello</string>\n"
+                        + "    <string name=\"hello\">hello from TermIDE</string>\n"
+                        + "</resources>\n");
+
+        writeText(new File(dir, "app/src/main/java/com/hello/MainActivity.java"),
+                "package com.hello;\n"
+                        + "\n"
+                        + "import android.app.Activity;\n"
+                        + "import android.os.Bundle;\n"
+                        + "import android.widget.TextView;\n"
+                        + "\n"
+                        + "public class MainActivity extends Activity {\n"
+                        + "    @Override\n"
+                        + "    protected void onCreate(Bundle b) {\n"
+                        + "        super.onCreate(b);\n"
+                        + "        TextView tv = new TextView(this);\n"
+                        + "        tv.setText(R.string.hello);\n"
+                        + "        setContentView(tv);\n"
+                        + "    }\n"
+                        + "}\n");
+
+        p.line("› 示例工程已就位：~/hello（cd ~/hello && gradle assembleDebug）");
+    }
+
+    private void requireSpace(int mb, String what) throws IOException {
+        long free = files.getUsableSpace();
+        if (free > 0 && free < (long) mb * 1024 * 1024) {
+            throw new IOException("存储空间不足：" + what + " 需要约 " + mb
+                    + " MB，当前可用 " + (free / 1024 / 1024) + " MB");
         }
     }
 
@@ -244,10 +542,21 @@ public final class Bootstrap {
             Fs.forceLink(new File(prefix, "bin/javac"), shim);
             Fs.forceLink(new File(jre, "bin/java"), shim);
             Fs.forceLink(new File(jre, "bin/javac"), shim);
+            /* gradle 也是同一个 shim：它按 argv[0] 分流成「exec bash <GRADLE_HOME>/bin/gradle」 */
+            Fs.forceLink(new File(prefix, "bin/gradle"), shim);
         }
 
         linked += linkTool("aapt2", "libaapt2.so");
         linked += linkTool("zipalign", "libzipalign.so");
+
+        /*
+         * AGP 不看 PATH，它按 SDK 布局去 build-tools/<ver>/ 找工具：
+         * aapt2 由 android.aapt2FromMavenOverride 指过来，zipalign 打包时可能被调用。
+         * sdk.zip 里这两个位置上是 0 字节占位文件（从 Windows SDK 目录抄的骨架），
+         * 这里改建成指向 nativeLibraryDir 真二进制的软链。
+         */
+        linked += linkInBuildTools("aapt2", "libaapt2.so");
+        linked += linkInBuildTools("zipalign", "libzipalign.so");
 
         Log.i(TAG, "links: " + linked + (missing.length() > 0 ? " 缺少:" + missing : ""));
         if (missing.length() > 0) {
@@ -259,6 +568,16 @@ public final class Bootstrap {
         File target = new File(nativeDir, lib);
         if (!target.isFile()) return 0;
         Fs.forceLink(new File(prefix, "bin/" + name), target);
+        return 1;
+    }
+
+    /** 在 sdk/build-tools/34.0.0/ 下建链：AGP 按 SDK 布局找工具，不看 PATH */
+    private int linkInBuildTools(String name, String lib) throws Exception {
+        File target = new File(nativeDir, lib);
+        if (!target.isFile()) return 0;
+        File dir = new File(sdk, "build-tools/34.0.0");
+        if (!dir.isDirectory()) return 0;
+        Fs.forceLink(new File(dir, name), target);
         return 1;
     }
 
@@ -306,6 +625,23 @@ public final class Bootstrap {
         env.put("JAVA_HOME", sj);
         env.put("ANDROID_HOME", ss);
         env.put("ANDROID_SDK_ROOT", ss);
+
+        /* Gradle：$GRADLE_HOME 给启动脚本定位 lib，$GRADLE_USER_HOME 放配置/缓存/init.d */
+        env.put("GRADLE_HOME", gradleHome.getAbsolutePath());
+        env.put("GRADLE_USER_HOME", gradleUser.getAbsolutePath());
+        /*
+         * GRADLE_OPTS 会被启动脚本拼进 JVM 参数（补丁后的 eval 那行），排在
+         * DEFAULT_JVM_OPTS 后面，JVM 以最后一个 -Xmx 为准，所以这里能盖掉默认的 64m。
+         *
+         * -Dorg.gradle.native=false 必须走 -D 而不是只写 gradle.properties：
+         * launcher JVM 在解析 gradle.properties 之前就已经初始化了 NativeServices，
+         * 只有真正的 system property 才拦得住它去 dlopen native-platform（glibc 的
+         * .so 在 bionic 上必然失败）。
+         */
+        env.put("GRADLE_OPTS", "-Xmx1024m -Xms64m"
+                + " -Dorg.gradle.native=false"
+                + " -Djdk.lang.Process.launchMechanism=FORK"
+                + " -Dfile.encoding=UTF-8");
         env.put("TERM", "xterm-256color");
         env.put("COLORTERM", "truecolor");
         env.put("TERMINFO_DIRS", sp + "/share/terminfo");
@@ -332,6 +668,11 @@ public final class Bootstrap {
     // ---------------- 小工具 ----------------
 
     private static void writeText(File f, String s) throws IOException {
+        File parent = f.getParentFile();
+        if (parent != null && !parent.isDirectory()) {
+            //noinspection ResultOfMethodCallIgnored
+            parent.mkdirs();
+        }
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
             out.write(s.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }

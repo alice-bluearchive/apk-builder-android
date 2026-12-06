@@ -11,11 +11,13 @@
  *   这里绕开 libjli：自己 dlopen libjvm.so，用 -Djava.home 显式告诉 HotSpot
  *   运行时位置，然后直接调 JNI_CreateJavaVM。
  *
- * 按 argv[0] 分发，usr/bin/java、usr/bin/gradle 都指向这一个二进制：
+ * 按 argv[0] 分发，usr/bin/{java,javac,gradle} 都指向这一个二进制：
  *   java   → 起 JVM 跑主类
+ *   javac  → 起 JVM 跑 JavacMain（aptools.jar）
  *   gradle → exec bash <GRADLE_HOME>/bin/gradle
  *            （Gradle 的 shell 脚本在 data 目录，targetSdk>=29 不能直接 exec，
- *              只能交给 bash 读进来）
+ *              只能交给 bash 读进来；脚本最后 exec "$JAVACMD" 又回到本程序的
+ *              java 分支，环境变量一路继承）
  *
  * 编译：
  *   $NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/clang \
@@ -24,6 +26,7 @@
  */
 
 #include <jni.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -479,6 +482,55 @@ size_t malloc_usable_size(const void *p) {
 }
 #endif /* !_WIN32 */
 
+/* ---------------- gradle 入口 ---------------- */
+
+#ifndef _WIN32
+/*
+ * $PREFIX/bin/gradle 也是指向本 shim 的软链，但 Gradle 本体是一套 shell 脚本
+ * + 上百个 jar，不能像 java 那样直接在进程里起 —— 交给 bash 最省事：
+ *
+ *   本进程 execve 成 bash，bash 读 $GRADLE_HOME/bin/gradle，
+ *   脚本最后 exec "$JAVACMD"（= $JAVA_HOME/bin/java → 本 shim 的 java 分支）。
+ *
+ * 两处细节：
+ *   - 脚本在 data 目录里，targetSdk>=29 不能直接 exec，所以必须让 bash 读，
+ *     而不是 exec 脚本自身（那样会 EACCES）；
+ *   - bash 用 SHIM_BASH（$PREFIX/bin/bash，软链到 nativeLibraryDir 的 libbash.so），
+ *     不要指望 /system/bin/sh 一定存在。
+ */
+static int launch_gradle(int argc, char **argv) {
+    const char *home = getenv("GRADLE_HOME");
+    if (!home || !*home) {
+        logmsg("java_shim: 还没有内置 Gradle（GRADLE_HOME 未设置）");
+        return 5;
+    }
+    char *script = join_path(home, "bin/gradle");
+    if (access(script, R_OK) != 0) {
+        logmsg("java_shim: 找不到 Gradle 启动脚本 %s", script);
+        return 5;
+    }
+
+    const char *bash = getenv("SHIM_BASH");
+    if (!bash || !*bash) bash = "/system/bin/sh";
+
+    /* argv: bash <脚本> <gradle 的参数…> —— bash 看到第一个参数是文件就读它 */
+    char **nargv = calloc((size_t) argc + 2, sizeof(char *));
+    if (nargv == NULL) {
+        logmsg("java_shim: 内存不足");
+        return 1;
+    }
+    nargv[0] = (char *) bash;
+    nargv[1] = script;
+    for (int i = 1; i < argc; i++) nargv[i + 1] = argv[i];
+    nargv[argc + 1] = NULL;
+
+    execv(bash, nargv);
+    /* execv 只在失败时返回 */
+    logmsg("java_shim: exec %s 失败: %s", bash, strerror(errno));
+    return 6;
+}
+#endif
+
 int main(int argc, char **argv) {
     disable_heap_pointer_tagging("main");
 
@@ -492,6 +544,19 @@ int main(int argc, char **argv) {
 
     const char *home = getenv("JAVA_HOME");
     if (!home || !*home) home = DEFAULT_JAVA_HOME;
+
+    /*
+     * gradle 先分流：它的参数是 Gradle 自己的（assembleDebug、--offline…），
+     * 任何一个都可能长得像主类名，绝不能按 java 的规矩解析。
+     */
+    if (!strcmp(name, "gradle")) {
+#ifdef _WIN32
+        logmsg("java_shim: Windows 上没有内置 Gradle");
+        return 5;
+#else
+        return launch_gradle(argc, argv);
+#endif
+    }
 
     StrVec args = {0};
     for (int i = 0; i < argc; i++) expand_into(&args, argv[i], 0);
@@ -513,10 +578,5 @@ int main(int argc, char **argv) {
         parse(&c, &args);
     }
 
-    if (!strcmp(name, "gradle")) {
-        /* Gradle 留到下一阶段再上，这一版只保证 java / javac 能跑 */
-        logmsg("java_shim: 这一版还没内置 Gradle");
-        return 5;
-    }
     return launch_java(&c, home);
 }

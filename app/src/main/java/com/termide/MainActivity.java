@@ -123,7 +123,8 @@ public final class MainActivity extends Activity {
         });
 
         new Thread(() -> {
-            progress.line("\u001b[38;5;39mTermIDE\u001b[0m  内嵌 Termux bash · JDK 17 · Android SDK");
+            progress.line("\u001b[38;5;39mTermIDE\u001b[0m  内嵌 Termux bash · JDK 17 · Android SDK · Gradle 8.11.1");
+            progress.line("\u001b[38;5;244m首次启动要解压约 350 MB 用户态，之后不再重复\u001b[0m");
             progress.line("");
             bootstrap = new Bootstrap(this);
             String err = bootstrap.run(progress);
