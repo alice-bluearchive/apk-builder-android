@@ -2,6 +2,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!--
+        INTERNET 不是为了联网，而是为了让 NetworkInterface.getNetworkInterfaces() 有东西返回。
+        Android 上 App 没有 INTERNET 权限时，这个调用拿到的是空列表；而 Gradle 启动时
+        InetAddressFactory 要在所有非回环接口里挑一个 IPv4 当「wildcard 绑定地址」，
+        挑不到就抛 "Could not determine a usable wildcard IP for this machine."，
+        然后整条服务链（FileAccessTimeJournal → GlobalCacheLocations → FileWatchingFilter
+        → VirtualFileSystem）一起创建失败，构建根本没开始。
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!--
         allowNativeHeapPointerTagging=false：
         Android 11 起，targetSdk >= 30 的 64 位进程会给 malloc 出来的指针最高字节打 tag，
         free() 时发现 tag 被截断就 abort（"Pointer tag for 0x... was truncated"）。

@@ -41,6 +41,13 @@
    指到 `files/sdk/build-tools/34.0.0/aapt2`（软链到 `libaapt2.so`）后完全跳过解析。
 6. **dexing 不需要 `d8` 可执行**：AGP 8 用进程内的 r8 Java API，build-tools 里的
    `d8` / `aidl` / `aapt` 占位文件只要不挡路就行。
+7. **`INTERNET` 权限是必需的**：不是为了联网。Android 上 App 没有该权限时
+   `NetworkInterface.getNetworkInterfaces()` 返回空列表，Gradle 的 `InetAddressFactory`
+   就挑不出「wildcard 绑定地址」，直接抛
+   `Could not determine a usable wildcard IP for this machine.`，后面
+   `FileAccessTimeJournal` → `GlobalCacheLocations` → `FileWatchingFilter` →
+   `VirtualFileSystem` 一整串服务全部创建失败 —— 看起来像 Gradle 坏了，其实是权限。
+   同时 `org.gradle.vfs.watch=false` 关掉 VFS 监视，少建一层服务。
 
 ## 目录
 

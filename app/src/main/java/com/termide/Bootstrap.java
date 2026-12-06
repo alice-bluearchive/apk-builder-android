@@ -332,6 +332,12 @@ public final class Bootstrap {
         g.append("org.gradle.daemon=false\n");          // 沙箱里 fork daemon + localhost socket 不值得
         g.append("org.gradle.native=false\n");           // Gradle 自带的 native-platform 是 glibc 的，bionic 上 dlopen 会失败
         /*
+         * 关掉 VFS 监视：Gradle 的 watch 服务在 Android 上要一路建出 FileWatchingFilter、
+         * GlobalCacheLocations、FileAccessTimeJournal 那一串，任何一环失败都会把
+         * VirtualFileSystem 一起带崩（真机上踩过）。增量构建少一点无所谓，稳更重要。
+         */
+        g.append("org.gradle.vfs.watch=false\n");
+        /*
          * -Xmx 必须给足：daemon 关掉后构建就跑在这个 JVM 里，Gradle 脚本默认的
          * -Xmx64m 只够 launcher，AGP 解析 + dex 一定 OOM。
          */
@@ -640,7 +646,9 @@ public final class Bootstrap {
          */
         env.put("GRADLE_OPTS", "-Xmx1024m -Xms64m"
                 + " -Dorg.gradle.native=false"
+                + " -Dorg.gradle.vfs.watch=false"
                 + " -Djdk.lang.Process.launchMechanism=FORK"
+                + " -Djava.net.preferIPv4Stack=true"
                 + " -Dfile.encoding=UTF-8");
         env.put("TERM", "xterm-256color");
         env.put("COLORTERM", "truecolor");
