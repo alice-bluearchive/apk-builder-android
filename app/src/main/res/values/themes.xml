@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 全屏终端：没有 ActionBar，状态栏/导航栏都压成黑色 -->
+    <style name="Theme.TermIde" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF000000</item>
+        <item name="android:statusBarColor">#FF000000</item>
+        <item name="android:navigationBarColor">#FF000000</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:colorPrimary">#FF16161A</item>
+        <item name="android:colorAccent">#FF4FA3FF</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

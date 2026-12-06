@@ -1,0 +1,53 @@
+plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "com.termide"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.termide"
+        minSdk = 24
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1"
+
+        // 只做 arm64：内嵌的 JDK / Termux 用户态 / SDK 工具都是 aarch64 的 ELF
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+
+    packaging {
+        jniLibs {
+            // 关键：nativeLibraryDir 里必须是解压出来的真实文件，否则既不能 exec，
+            // 也不能被 exec 出来的 bash 当命令入口（软链指回来）
+            useLegacyPackaging = true
+            keepDebugSymbols += setOf("**/lib*.so")
+        }
+    }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
+}
+
+// 这一阶段的 App 不依赖任何第三方库：终端渲染、ANSI 解析、软键盘输入
+// 全部用 framework API 自己写，构建链上除 AGP 外零依赖。

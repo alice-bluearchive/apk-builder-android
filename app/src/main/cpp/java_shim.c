@@ -1,0 +1,446 @@
+/*
+ * java_shim.c —— App 内 JVM 启动器（替代 OpenJDK 自带的 bin/java launcher）
+ *
+ * 为什么需要它：
+ *   Termux 的 bin/java 只是个 6KB 的 ELF 壳，真正的逻辑在 libjli.so 里，而 libjli
+ *   用 readlink("/proc/self/exe") 推算 java.home（= exe 目录的上一级）。
+ *   在 App 里只能从 nativeLibraryDir 执行 ELF，于是 /proc/self/exe 永远是
+ *   /data/app/.../lib/arm64/xxx.so，推算出的 home 也就永远是错的 ——
+ *   libjli 找不到 <home>/lib/jvm.cfg 和 <home>/lib/modules，JVM 起不来。
+ *
+ *   这里绕开 libjli：自己 dlopen libjvm.so，用 -Djava.home 显式告诉 HotSpot
+ *   运行时位置，然后直接调 JNI_CreateJavaVM。
+ *
+ * 按 argv[0] 分发，usr/bin/java、usr/bin/gradle 都指向这一个二进制：
+ *   java   → 起 JVM 跑主类
+ *   gradle → exec bash <GRADLE_HOME>/bin/gradle
+ *            （Gradle 的 shell 脚本在 data 目录，targetSdk>=29 不能直接 exec，
+ *              只能交给 bash 读进来）
+ *
+ * 编译：
+ *   $NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/clang \
+ *     --target=aarch64-linux-android21 -O2 -fPIE -pie \
+ *     -o app/src/main/jniLibs/arm64-v8a/libjava_shim.so java_shim.c -ldl
+ */
+
+#include <jni.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifdef _WIN32
+/* 仅用于本机验证 shim 逻辑（Windows 上编译成 exe 跑一遍），APK 里用不到 */
+#include <windows.h>
+#define LIB_SUBDIR "bin"
+#define JVM_REL    "bin/server/jvm.dll"
+#define PATH_SEP   ';'
+#else
+#include <dlfcn.h>
+#include <sys/wait.h>
+#define LIB_SUBDIR "lib"
+#define JVM_REL    "lib/server/libjvm.so"
+#define PATH_SEP   ':'
+#endif
+
+#ifdef _WIN32
+static void *shim_open(const char *path) { return (void *) LoadLibraryA(path); }
+static void *shim_sym(void *h, const char *n) { return (void *) GetProcAddress((HMODULE) h, n); }
+static const char *shim_err(void) { return "LoadLibrary failed"; }
+#else
+static void *shim_open(const char *path) { return dlopen(path, RTLD_NOW | RTLD_GLOBAL); }
+static void *shim_sym(void *h, const char *n) { return dlsym(h, n); }
+static const char *shim_err(void) { return dlerror(); }
+#endif
+
+#define MAX_OPTS 512
+
+#ifndef DEFAULT_JAVA_HOME
+#define DEFAULT_JAVA_HOME "/data/user/0/com.termide/files/jre"
+#endif
+
+static void logmsg(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+
+/* ---------------- 小工具 ---------------- */
+
+typedef struct {
+    char **v;
+    int n, cap;
+} StrVec;
+
+static void sv_push(StrVec *s, char *x) {
+    if (s->n == s->cap) {
+        s->cap = s->cap ? s->cap * 2 : 64;
+        s->v = realloc(s->v, sizeof(char *) * s->cap);
+    }
+    s->v[s->n++] = x;
+}
+
+static char *xstrdup(const char *s) {
+    char *r = strdup(s);
+    if (!r) { logmsg("java_shim: 内存不足"); exit(1); }
+    return r;
+}
+
+static char *join_path(const char *a, const char *b) {
+    size_t n = strlen(a) + strlen(b) + 2;
+    char *r = malloc(n);
+    snprintf(r, n, "%s/%s", a, b);
+    return r;
+}
+
+/*
+ * @argfile 按 JDK 的规范解析：空白分词、单/双引号包裹。
+ * 兼容 Gradle 那种「一行一个 classpath entry」的写法（path 里没空格时结果一样）。
+ */
+static void expand_into(StrVec *out, const char *arg, int depth);
+
+static void tokenize_into(StrVec *out, const char *s, int depth) {
+    size_t cap = 256, len = 0;
+    char *buf = malloc(cap);
+    char quote = 0;
+    for (const char *p = s; ; p++) {
+        char ch = *p;
+        int sep = (ch == '\0') || (!quote && (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'));
+        if (sep) {
+            if (len) {
+                buf[len] = '\0';
+                expand_into(out, xstrdup(buf), depth);
+                len = 0;
+            }
+            if (ch == '\0') break;
+            continue;
+        }
+        if (!quote && (ch == '"' || ch == '\'')) { quote = ch; continue; }
+        if (quote && ch == quote) { quote = 0; continue; }
+        if (len + 2 > cap) { cap *= 2; buf = realloc(buf, cap); }
+        buf[len++] = ch;
+    }
+    free(buf);
+}
+
+static void expand_argfile(StrVec *out, const char *path, int depth) {
+    if (depth > 4) return;
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        logmsg("java_shim: 打不开参数文件 %s，按原样当普通参数", path);
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long len = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (len <= 0 || len > 16 * 1024 * 1024) { fclose(f); return; }
+    char *buf = malloc((size_t) len + 1);
+    size_t got = fread(buf, 1, (size_t) len, f);
+    buf[got] = '\0';
+    fclose(f);
+    tokenize_into(out, buf, depth);
+    free(buf);
+}
+
+static void expand_into(StrVec *out, const char *arg, int depth) {
+    if (arg[0] == '@' && arg[1] != '\0') {
+        expand_argfile(out, arg + 1, depth);
+        return;
+    }
+    sv_push(out, (char *) arg);
+}
+
+/* ---------------- 参数解析 ---------------- */
+
+typedef struct {
+    JavaVMOption opts[MAX_OPTS];
+    int n;
+    char *classpath;
+    char *mainClass;
+    char **appArgs;
+    int appArgc;
+    int wantInfo;
+} Ctx;
+
+static void add_opt(Ctx *c, char *s) {
+    if (c->n >= MAX_OPTS) {
+        logmsg("java_shim: VM 参数超过 %d 个", MAX_OPTS);
+        exit(1);
+    }
+    c->opts[c->n].optionString = s;
+    c->opts[c->n].extraInfo = NULL;
+    c->n++;
+}
+
+static int is_flag(const char *s) { return s[0] == '-' && s[1] != '\0'; }
+
+static void parse(Ctx *c, StrVec *args) {
+    for (int i = 1; i < args->n; i++) {
+        char *a = args->v[i];
+
+        if (!strcmp(a, "-cp") || !strcmp(a, "-classpath") || !strcmp(a, "--class-path")) {
+            if (i + 1 < args->n) c->classpath = args->v[++i];
+            continue;
+        }
+        if (!strncmp(a, "-classpath=", 11) || !strncmp(a, "--class-path=", 13)) {
+            c->classpath = strchr(a, '=') + 1;
+            continue;
+        }
+        if (!strcmp(a, "-version") || !strcmp(a, "--version") || !strcmp(a, "-showversion")) {
+            c->wantInfo = 1;
+            continue;
+        }
+        if (!strcmp(a, "-help") || !strcmp(a, "--help") || !strcmp(a, "-?") || !strcmp(a, "-h")) {
+            c->wantInfo = 1;
+            continue;
+        }
+        if (!strcmp(a, "-jar") || !strcmp(a, "-m") || !strcmp(a, "--module")) {
+            logmsg("java_shim: %s 暂不支持，请改用 -classpath + 主类", a);
+            exit(2);
+        }
+        if (is_flag(a)) {
+            add_opt(c, a);
+            continue;
+        }
+        c->mainClass = a;
+        c->appArgs = &args->v[i + 1];
+        c->appArgc = args->n - i - 1;
+        return;
+    }
+}
+
+/* ---------------- JVM ---------------- */
+
+typedef jint (*CreateJavaVM_t)(JavaVM **, void **, void *);
+
+static const char *base_name(const char *p) {
+    const char *s = strrchr(p, '/');
+#ifdef _WIN32
+    const char *b = strrchr(p, '\\');
+    if (b && (!s || b > s)) s = b;
+#endif
+    return s ? s + 1 : p;
+}
+
+/* 拼 "-Dkey=value"：classpath 动辄几十 KB，绝不能用固定缓冲区 */
+static char *opt_kv(const char *key, const char *val) {
+    size_t n = strlen(key) + strlen(val) + 2;
+    char *r = malloc(n);
+    if (!r) { logmsg("java_shim: 内存不足"); exit(1); }
+    snprintf(r, n, "%s=%s", key, val);
+    return r;
+}
+
+static int launch_java(Ctx *c, const char *home) {
+    add_opt(c, opt_kv("-Djava.home", home));
+    add_opt(c, opt_kv("-Dsun.boot.library.path", join_path(home, LIB_SUBDIR)));
+    add_opt(c, opt_kv("-Djava.library.path", join_path(home, LIB_SUBDIR)));
+    if (c->classpath && *c->classpath) add_opt(c, opt_kv("-Djava.class.path", c->classpath));
+
+    const char *tmp = getenv("JAVA_IO_TMPDIR");
+    if (tmp && *tmp) add_opt(c, opt_kv("-Djava.io.tmpdir", tmp));
+    const char *uhome = getenv("HOME");
+    if (uhome && *uhome) add_opt(c, opt_kv("-Duser.home", uhome));
+    add_opt(c, "-Dfile.encoding=UTF-8");
+#ifndef _WIN32
+    /*
+     * JDK 17 在 Linux 上默认用 posix_spawn，真正干活的是 <java.home>/lib/jspawnhelper，
+     * 那是个 ELF。它在 data 目录里，targetSdk>=29 不让 exec —— 所有 ProcessBuilder
+     * （Gradle 调 aapt2、fork javac）都会 126。FORK 模式直接 fork+exec 目标程序，绕过它。
+     */
+    add_opt(c, "-Djdk.lang.Process.launchMechanism=FORK");
+#endif
+
+    /*
+     * 这里不要 preload libandroid-shmem / libandroid-spawn。
+     * 它们没有 DT_SONAME，Android linker 会把「加载时的完整路径」当注册名，
+     * 于是 libjvm.so 的 NEEDED（裸名 libandroid-shmem.so）照样匹配不上，
+     * 只会白白多映射一份。由 LD_LIBRARY_PATH 包含 $JAVA_HOME/lib 来解析才是对的。
+     */
+
+    char *jvmpath = join_path(home, JVM_REL);
+    void *h = shim_open(jvmpath);
+    if (!h) {
+        logmsg("java_shim: 加载 %s 失败: %s", jvmpath, shim_err());
+        return 3;
+    }
+    CreateJavaVM_t create = (CreateJavaVM_t) shim_sym(h, "JNI_CreateJavaVM");
+    if (!create) {
+        logmsg("java_shim: libjvm.so 没导出 JNI_CreateJavaVM");
+        return 3;
+    }
+
+    JavaVMInitArgs vm;
+    /* NDK 的 jni.h 不一定定义 1_8，HotSpot 也接受 1_6（JNI 调用语义本来就一样） */
+#ifdef JNI_VERSION_1_8
+    vm.version = JNI_VERSION_1_8;
+#else
+    vm.version = JNI_VERSION_1_6;
+#endif
+    vm.nOptions = c->n;
+    vm.options = c->opts;
+    vm.ignoreUnrecognized = JNI_FALSE;
+
+    JavaVM *jvm = NULL;
+    JNIEnv *env = NULL;
+    jint rc = create(&jvm, (void **) &env, &vm);
+    if (rc != JNI_OK || !env) {
+        logmsg("java_shim: JNI_CreateJavaVM 失败 (rc=%d)", (int) rc);
+        return 3;
+    }
+
+    if (!c->mainClass) {
+        /* Gradle 探测 JVM 时会跑 java -version，这里给出同样格式的输出 */
+        jclass sys = (*env)->FindClass(env, "java/lang/System");
+        jmethodID getProp = (*env)->GetStaticMethodID(env, sys, "getProperty",
+                                                      "(Ljava/lang/String;)Ljava/lang/String;");
+        const char *keys[]   = {"java.version", "java.vendor", "java.home", "java.vm.name", "os.arch"};
+        const char *labels[] = {"java version", "Java vendor", "java.home", "Java VM", "os.arch"};
+        for (int i = 0; i < 5; i++) {
+            jstring k = (*env)->NewStringUTF(env, keys[i]);
+            jstring v = (jstring) (*env)->CallStaticObjectMethod(env, sys, getProp, k);
+            const char *s = v ? (*env)->GetStringUTFChars(env, v, NULL) : "";
+            fprintf(stderr, "%-14s %s\n", labels[i], s ? s : "");
+            if (v && s) (*env)->ReleaseStringUTFChars(env, v, s);
+            if (v) (*env)->DeleteLocalRef(env, v);
+            (*env)->DeleteLocalRef(env, k);
+        }
+        fflush(stderr);
+        (*jvm)->DestroyJavaVM(jvm);
+        return 0;
+    }
+
+    /*
+     * 从原生主线程调 FindClass 用的是 bootstrap loader，会无视 -Djava.class.path，
+     * GradleMain 这种「只存在于 classpath 上」的类必然 NoClassDefFoundError。
+     * 必须显式走 Class.forName(name, false, ClassLoader.getSystemClassLoader())。
+     */
+    jclass classCls = (*env)->FindClass(env, "java/lang/Class");
+    jclass loaderCls = (*env)->FindClass(env, "java/lang/ClassLoader");
+    jmethodID forName = (*env)->GetStaticMethodID(env, classCls, "forName",
+            "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;");
+    jmethodID getSysLoader = (*env)->GetStaticMethodID(env, loaderCls, "getSystemClassLoader",
+            "()Ljava/lang/ClassLoader;");
+    jobject sysLoader = (*env)->CallStaticObjectMethod(env, loaderCls, getSysLoader);
+    jstring jname = (*env)->NewStringUTF(env, c->mainClass);
+    jclass mainCls = (jclass) (*env)->CallStaticObjectMethod(env, classCls, forName,
+            jname, JNI_FALSE, sysLoader);
+    if (!mainCls || (*env)->ExceptionCheck(env)) {
+        jclass sys = (*env)->FindClass(env, "java/lang/System");
+        jmethodID gp = (*env)->GetStaticMethodID(env, sys, "getProperty",
+                "(Ljava/lang/String;)Ljava/lang/String;");
+        jstring k = (*env)->NewStringUTF(env, "java.class.path");
+        jstring v = (jstring) (*env)->CallStaticObjectMethod(env, sys, gp, k);
+        const char *cpv = v ? (*env)->GetStringUTFChars(env, v, NULL) : "(null)";
+        logmsg("java_shim: 找不到主类 %s（classpath 长度 %d，JVM 实际 java.class.path 长度 %d）",
+               c->mainClass,
+               c->classpath ? (int) strlen(c->classpath) : 0,
+               cpv ? (int) strlen(cpv) : -1);
+        if (cpv) logmsg("  前 200 字符: %.200s", cpv);
+        (*env)->ExceptionDescribe(env);
+        return 4;
+    }
+    jmethodID mainM = (*env)->GetStaticMethodID(env, mainCls, "main", "([Ljava/lang/String;)V");
+    if (!mainM) {
+        logmsg("java_shim: %s 没有 main(String[])", c->mainClass);
+        (*env)->ExceptionDescribe(env);
+        return 4;
+    }
+
+    jclass strCls = (*env)->FindClass(env, "java/lang/String");
+    jobjectArray jargs = (*env)->NewObjectArray(env, c->appArgc, strCls, NULL);
+    for (int i = 0; i < c->appArgc; i++) {
+        jstring s = (*env)->NewStringUTF(env, c->appArgs[i]);
+        (*env)->SetObjectArrayElement(env, jargs, i, s);
+        (*env)->DeleteLocalRef(env, s);
+    }
+
+    (*env)->CallStaticVoidMethod(env, mainCls, mainM, jargs);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*jvm)->DestroyJavaVM(jvm);
+        return 1;
+    }
+    (*jvm)->DestroyJavaVM(jvm);
+    return 0;
+}
+
+/* ---------------- 关掉堆指针标记 ---------------- */
+
+/*
+ * 关掉 Android 的原生堆指针标记（native heap pointer tagging / TBI）。
+ *
+ * Android 11 起，64 位进程 malloc 出来的指针最高字节会被打上一个固定 tag，
+ * free() 时 bionic 检查 tag 有没有被截断，一旦不符就 async_safe_fatal 直接 abort，
+ * 用户能看到的只有一行：
+ *     Pointer tag for 0x7c5a4c86f0 was truncated.
+ *
+ * 内嵌的 JDK 17 与 Termux 用户态是按 targetSdk 28 的 Termux 环境编的，指针运算
+ * （把指针塞进 32 位字段、做偏移、当 double 转手……）会顺手丢掉最高字节的 tag，
+ * 于是第一次 free 这种指针就整进程 abort。App 自己 targetSdk 是 36，于是这套
+ * 检查默认开着，JVM 还没跑出第一条日志就死了。
+ *
+ * 处理办法就是系统给 targetSdk < 30 应用做的那件事：把堆标记等级设为 NONE。
+ * bionic 的 SetHeapTaggingLevel 从 TBI 切到 NONE 时会保留 untag 掩码、只清掉
+ * fixed tag 和检查掩码，所以带 tag 的指针照样会被正确 untag 再交给分配器，
+ * 只是不再做那个一刀切的检查（见 malloc_tagged_pointers.h 里的注释）。
+ *
+ * 常量在 bionic <malloc.h>：M_BIONIC_SET_HEAP_TAGGING_LEVEL = -204、
+ * M_HEAP_TAGGING_LEVEL_NONE = 0。但这两个是 API 31 才导出的声明，本文件按
+ * android24 编译，所以符号走 dlsym、数值就地写死；老系统上 mallopt 不认识
+ * 这个参数，只会返回 0，没有副作用。必须在 dlopen(libjvm) 之前调用。
+ */
+static void disable_heap_pointer_tagging(void) {
+#ifndef _WIN32
+    int (*set_level)(int, int) = (int (*)(int, int)) shim_sym(RTLD_DEFAULT, "mallopt");
+    if (set_level != NULL) {
+        set_level(-204 /* M_BIONIC_SET_HEAP_TAGGING_LEVEL */,
+                  0    /* M_HEAP_TAGGING_LEVEL_NONE */);
+    }
+#endif
+}
+
+int main(int argc, char **argv) {
+    disable_heap_pointer_tagging();
+
+    char namebuf[512];
+    snprintf(namebuf, sizeof namebuf, "%s", base_name(argc > 0 ? argv[0] : "java"));
+#ifdef _WIN32
+    size_t nl = strlen(namebuf);
+    if (nl > 4 && !strcmp(namebuf + nl - 4, ".exe")) namebuf[nl - 4] = '\0';
+#endif
+    const char *name = namebuf;
+
+    const char *home = getenv("JAVA_HOME");
+    if (!home || !*home) home = DEFAULT_JAVA_HOME;
+
+    StrVec args = {0};
+    for (int i = 0; i < argc; i++) expand_into(&args, argv[i], 0);
+    if (args.n == 0) sv_push(&args, xstrdup("java"));
+
+    Ctx c;
+    memset(&c, 0, sizeof c);
+
+    /*
+     * javac 的参数（-d / -source / -cp …）是 javac 自己解析的，不能当 VM 选项；
+     * 所以整条命令行原样交给 JavacMain，只额外把 aptools.jar 挂到 classpath 上。
+     */
+    if (!strcmp(name, "javac")) {
+        c.mainClass = (char *) "JavacMain";
+        c.appArgs = args.n > 1 ? &args.v[1] : NULL;
+        c.appArgc = args.n > 1 ? args.n - 1 : 0;
+        c.classpath = join_path(home, "lib/aptools.jar");
+    } else {
+        parse(&c, &args);
+    }
+
+    if (!strcmp(name, "gradle")) {
+        /* Gradle 留到下一阶段再上，这一版只保证 java / javac 能跑 */
+        logmsg("java_shim: 这一版还没内置 Gradle");
+        return 5;
+    }
+    return launch_java(&c, home);
+}

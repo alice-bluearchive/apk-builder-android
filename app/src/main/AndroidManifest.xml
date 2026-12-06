@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        allowNativeHeapPointerTagging=false：
+        Android 11 起，targetSdk >= 30 的 64 位进程会给 malloc 出来的指针最高字节打 tag，
+        free() 时发现 tag 被截断就 abort（"Pointer tag for 0x... was truncated"）。
+        内嵌的 JDK 是按 targetSdk 28 的 Termux 环境编的，指针运算会丢 tag，开着必崩。
+        注意这条只管 app 进程；exec 出去的 java 进程要在 shim 里自己调 mallopt 关。
+    -->
+    <application
+        android:allowBackup="false"
+        android:allowNativeHeapPointerTagging="false"
+        android:extractNativeLibs="true"
+        android:hardwareAccelerated="true"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:largeHeap="true"
+        android:theme="@style/Theme.TermIde">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|fontScale"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
