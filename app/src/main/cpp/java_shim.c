@@ -68,6 +68,9 @@ static void logmsg(const char *fmt, ...) {
     fputc('\n', stderr);
 }
 
+/* 定义在文件末尾（JNI 那块之后），main 与 launch_java 都要用 */
+static void disable_heap_pointer_tagging(const char *where);
+
 /* ---------------- 小工具 ---------------- */
 
 typedef struct {
@@ -286,6 +289,9 @@ static int launch_java(Ctx *c, const char *home) {
 
     JavaVM *jvm = NULL;
     JNIEnv *env = NULL;
+    /* dlopen/参数解析已经分配过一批内存，这里再关一次：若 main 那次因初始化顺序
+       空转，这一次一定生效（level 已从 TBI 变过来，改回 NONE 是合法方向）。 */
+    disable_heap_pointer_tagging("before CreateJavaVM");
     jint rc = create(&jvm, (void **) &env, &vm);
     if (rc != JNI_OK || !env) {
         logmsg("java_shim: JNI_CreateJavaVM 失败 (rc=%d)", (int) rc);
@@ -393,18 +399,48 @@ static int launch_java(Ctx *c, const char *home) {
  * android24 编译，所以符号走 dlsym、数值就地写死；老系统上 mallopt 不认识
  * 这个参数，只会返回 0，没有副作用。必须在 dlopen(libjvm) 之前调用。
  */
-static void disable_heap_pointer_tagging(void) {
+static void disable_heap_pointer_tagging(const char *where) {
 #ifndef _WIN32
     int (*set_level)(int, int) = (int (*)(int, int)) shim_sym(RTLD_DEFAULT, "mallopt");
-    if (set_level != NULL) {
-        set_level(-204 /* M_BIONIC_SET_HEAP_TAGGING_LEVEL */,
-                  0    /* M_HEAP_TAGGING_LEVEL_NONE */);
+    if (set_level == NULL) {
+        logmsg("java_shim: 找不到 mallopt，pointer tagging 关不掉（%s）", where);
+        return;
+    }
+
+    /*
+     * SetHeapTaggingLevel 第一句是 `if (tag_level == heap_tagging_level) return true;`，
+     * 而 heap_tagging_level 的静态初值就是 NONE。若在 libc 完成 malloc 初始化之前调用，
+     * 这次调用等于没做（提前 return），之后 SetDefaultHeapTaggingLevel 才按
+     * initial_heap_tagging_level 把 TBI 打开。所以先探一次分配器，逼它初始化。
+     */
+    uintptr_t before = 0;
+    void *probe = malloc(16);
+    if (probe) {
+        before = ((uintptr_t) probe) >> 56;
+        free(probe);
+    }
+
+    set_level(-204 /* M_BIONIC_SET_HEAP_TAGGING_LEVEL */,
+              0    /* M_HEAP_TAGGING_LEVEL_NONE */);
+
+    /* 再分配一次看最高字节：TBI 开着时 malloc 返回的指针带 0xB4 这类 tag */
+    uintptr_t after = 0;
+    void *check = malloc(16);
+    if (check) {
+        after = ((uintptr_t) check) >> 56;
+        free(check);
+    }
+
+    /* 只有异常才说话，正常路径保持安静 */
+    if (after != 0) {
+        logmsg("java_shim: pointer tagging 关不掉（%s: tag=0x%llx，调用前 0x%llx）",
+               where, (unsigned long long) after, (unsigned long long) before);
     }
 #endif
 }
 
 int main(int argc, char **argv) {
-    disable_heap_pointer_tagging();
+    disable_heap_pointer_tagging("main");
 
     char namebuf[512];
     snprintf(namebuf, sizeof namebuf, "%s", base_name(argc > 0 ? argv[0] : "java"));

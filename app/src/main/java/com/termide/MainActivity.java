@@ -83,6 +83,7 @@ public final class MainActivity extends Activity {
                 term.removeOnLayoutChangeListener(this);
                 term.fitColumns(64, 8f);
                 textSp = term.getTextSizeSp();
+                term.post(MainActivity.this::startBootstrap);   /* 等网格定下来再开始解压 */
             }
         });
 
@@ -109,7 +110,7 @@ public final class MainActivity extends Activity {
 
         input.requestFocus();
         goImmersive();
-        startBootstrap();
+        /* 启动解压挪到首次布局之后：网格宽度一定，日志不会被 resize 截断 */
     }
 
     // ============================ 启动 ============================

@@ -639,11 +639,27 @@ public final class TerminalEmulator {
         if (newRows == rows && newCols == cols) return;
 
         Line[] ns = new Line[newRows];
-        int keep = Math.min(rows, newRows);
-        /* 底部对齐：终端缩放时用户关心的是最后几行 */
-        for (int i = 0; i < newRows - keep; i++) ns[i] = new Line(newCols);
-        for (int i = 0; i < keep; i++) {
-            ns[newRows - keep + i] = screen[rows - keep + i].resized(newCols);
+        if (newRows >= rows) {
+            /* 变高：内容留在原处，多出来的空行加在底部。
+               之前是底部对齐，行数一变提示符就跳到半屏、上面全是空白，看着像丢了输出 */
+            for (int i = 0; i < rows; i++) ns[i] = screen[i].resized(newCols);
+            for (int i = rows; i < newRows; i++) ns[i] = new Line(newCols);
+        } else {
+            /*
+             * 变矮：先裁掉底部的空白行，不够才动顶部。
+             * 键盘弹出会让高度来回变，而屏幕上常常只有顶部几行有内容、下面全是空行；
+             * 一律从顶部删会把真内容推进历史，剩下一屏空白。
+             */
+            int drop = rows - newRows;
+            int blankBottom = 0;
+            while (blankBottom < drop && isBlank(screen[rows - 1 - blankBottom])) blankBottom++;
+            int fromTop = drop - blankBottom;
+            for (int i = 0; i < fromTop; i++) {
+                history.add(screen[i]);
+                while (history.size() > historyLimit) history.remove(0);
+            }
+            for (int i = 0; i < newRows; i++) ns[i] = screen[fromTop + i].resized(newCols);
+            cy -= fromTop;    /* 光标跟着内容一起上移，否则会指到别人家去 */
         }
         screen = ns;
         rows = newRows;
@@ -653,6 +669,14 @@ public final class TerminalEmulator {
         cy = clamp(cy, 0, rows - 1);
         cx = clamp(cx, 0, cols - 1);
         wrapPending = false;
+    }
+
+    /** 整行没有任何字符（空格也算空），resize 时可以先裁掉这种行 */
+    private static boolean isBlank(Line l) {
+        for (int i = 0; i < l.ch.length; i++) {
+            if (l.ch[i] != 0) return false;
+        }
+        return true;
     }
 
     // ============================ 读取（UI 用） ============================

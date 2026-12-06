@@ -211,6 +211,8 @@ public final class TerminalView extends View {
         if (newCols != cols || newRows != rows) {
             cols = newCols;
             rows = newRows;
+            /* 行数/列数一变，旧的历史偏移就对不上新网格了，直接回到底部 */
+            scrollOffset = 0;
             emu.resize(rows, cols);
             if (callbacks != null) callbacks.onResize(rows, cols);
         }
