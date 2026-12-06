@@ -10,8 +10,8 @@ android {
         applicationId = "com.termide"
         minSdk = 24
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3"
+        versionCode = 4
+        versionName = "0.4"
 
         // 只做 arm64：内嵌的 JDK / Termux 用户态 / SDK 工具都是 aarch64 的 ELF
         ndk {

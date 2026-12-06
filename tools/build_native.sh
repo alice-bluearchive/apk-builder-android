@@ -48,6 +48,9 @@ echo "== libpty.so =="
 "$CC" $TARGET $FLAGS -shared -fPIC -o "$OUTDIR/libpty.so" "$CPP/pty.c" -llog
 
 echo "== libjava_shim.so（PIE 可执行，兼作软链入口）=="
-"$CC" $TARGET $FLAGS -fPIE -pie -o "$OUTDIR/libjava_shim.so" "$CPP/java_shim.c" -ldl -llog
+# --export-dynamic：shim 里的 free/realloc 要能被 libjvm、libc++ 这些 .so 解析到，
+# 用来把 JDK 丢掉的指针 tag 补回去（TBI 检查是 bionic 的 free 做的）
+"$CC" $TARGET $FLAGS -fPIE -pie -Wl,--export-dynamic \
+  -o "$OUTDIR/libjava_shim.so" "$CPP/java_shim.c" -ldl -llog
 
 ls -la "$OUTDIR/libpty.so" "$OUTDIR/libjava_shim.so"

@@ -25,6 +25,7 @@
 
 #include <jni.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -400,44 +401,83 @@ static int launch_java(Ctx *c, const char *home) {
  * 这个参数，只会返回 0，没有副作用。必须在 dlopen(libjvm) 之前调用。
  */
 static void disable_heap_pointer_tagging(const char *where) {
+    (void) where;
 #ifndef _WIN32
     int (*set_level)(int, int) = (int (*)(int, int)) shim_sym(RTLD_DEFAULT, "mallopt");
-    if (set_level == NULL) {
-        logmsg("java_shim: 找不到 mallopt，pointer tagging 关不掉（%s）", where);
-        return;
-    }
+    if (set_level == NULL) return;
 
     /*
      * SetHeapTaggingLevel 第一句是 `if (tag_level == heap_tagging_level) return true;`，
-     * 而 heap_tagging_level 的静态初值就是 NONE。若在 libc 完成 malloc 初始化之前调用，
-     * 这次调用等于没做（提前 return），之后 SetDefaultHeapTaggingLevel 才按
-     * initial_heap_tagging_level 把 TBI 打开。所以先探一次分配器，逼它初始化。
+     * 若在分配器初始化之前调用，这次调用等于没做。先碰一次分配器再关。
      */
-    uintptr_t before = 0;
     void *probe = malloc(16);
-    if (probe) {
-        before = ((uintptr_t) probe) >> 56;
-        free(probe);
-    }
+    if (probe) free(probe);
 
     set_level(-204 /* M_BIONIC_SET_HEAP_TAGGING_LEVEL */,
               0    /* M_HEAP_TAGGING_LEVEL_NONE */);
 
-    /* 再分配一次看最高字节：TBI 开着时 malloc 返回的指针带 0xB4 这类 tag */
-    uintptr_t after = 0;
-    void *check = malloc(16);
-    if (check) {
-        after = ((uintptr_t) check) >> 56;
-        free(check);
-    }
-
-    /* 只有异常才说话，正常路径保持安静 */
-    if (after != 0) {
-        logmsg("java_shim: pointer tagging 关不掉（%s: tag=0x%llx，调用前 0x%llx）",
-               where, (unsigned long long) after, (unsigned long long) before);
-    }
+    /*
+     * 注意：部分设备（实测 Android 16 / arm64）上这个开关是哑炮——bionic 里
+     * 真正生效的 __libc_globals->heap_pointer_tag 已经是 TBI 的 0xB4，而
+     * SetHeapTaggingLevel 比对用的静态变量 heap_tagging_level 仍是初值 NONE，
+     * 于是被当成「已经关过了」直接 return true，堆标记照旧、检查照旧。
+     * 兜底在下面 free/realloc 的 tag 补回（init_alloc_interpose）。
+     */
 #endif
 }
+
+/* ---------------- 指针 tag 兜底 ---------------- */
+
+/*
+ * exec 出来的进程默认带 TBI 指针标记：malloc 返回的指针最高字节是 0xB4。
+ * JDK 的原生代码会把指针塞进 32 位字段、做偏移、当 double 转手，最高字节就丢了；
+ * bionic 的 free() 拿「期望 tag = 0xB4」去比对，发现对不上就 async_safe_fatal，
+ * 整个进程 abort —— 这就是真机上 javac 编译瞬间死亡的原因。
+ *
+ * mallopt 关不掉（原因见上），那就换个方向：在 free/realloc 入口把 tag 补回去。
+ * 检查拿到 0xB4 必然通过，随后 bionic 按 untag 掩码清掉最高字节，拿到的还是原地址。
+ * 这一步只在本进程真的启用 TBI 时才做（下面用一根 8 字节的探针判断），
+ * 免得在没开标记的设备上把指针改坏。
+ *
+ * 为什么定义在可执行文件里有效：动态符号查找以主程序为先，libjvm / libc++ /
+ * JDK 各 .so 里的 free、realloc 都会解析到这里。所以链接要带 -Wl,--export-dynamic。
+ */
+#ifndef _WIN32
+#define POINTER_TAG_BYTE (0xB4ull << 56)
+
+static void *(*real_free_fn)(void *);
+static void *(*real_realloc_fn)(void *, size_t);
+static size_t (*real_usable_fn)(const void *);
+static int need_retag;   /* 1 = 本进程 malloc 会给指针打 0xB4 */
+
+static void *next_symbol(const char *name) { return dlsym(RTLD_NEXT, name); }
+
+__attribute__((constructor))
+static void init_alloc_interpose(void) {
+    real_free_fn = (void *(*)(void *)) next_symbol("free");
+    real_realloc_fn = (void *(*)(void *, size_t)) next_symbol("realloc");
+    real_usable_fn = (size_t (*)(const void *)) next_symbol("malloc_usable_size");
+
+    /* 这根探针故意不释放：此刻 real_free_fn 未必已经解析好，泄漏 8 字节无所谓 */
+    void *p = malloc(8);
+    need_retag = (p != NULL && (((uintptr_t) p) >> 56) != 0) ? 1 : 0;
+}
+
+void free(void *p) {
+    if (p != NULL && need_retag) p = (void *) (((uintptr_t) p) | POINTER_TAG_BYTE);
+    if (real_free_fn != NULL) real_free_fn(p);
+}
+
+void *realloc(void *p, size_t n) {
+    if (p != NULL && need_retag) p = (void *) (((uintptr_t) p) | POINTER_TAG_BYTE);
+    return real_realloc_fn != NULL ? real_realloc_fn(p, n) : NULL;
+}
+
+size_t malloc_usable_size(const void *p) {
+    if (p != NULL && need_retag) p = (const void *) (((uintptr_t) p) | POINTER_TAG_BYTE);
+    return real_usable_fn != NULL ? real_usable_fn(p) : 0;
+}
+#endif /* !_WIN32 */
 
 int main(int argc, char **argv) {
     disable_heap_pointer_tagging("main");
