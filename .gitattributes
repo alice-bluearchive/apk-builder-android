@@ -1,0 +1,19 @@
+# 上一版栽过：core.autocrlf 把 .sh / .c 转成 CRLF，脚本报 ^M 语法错、C 源被
+# 编译器当成有问题。这里统一钉死。
+* text=auto eol=lf
+
+*.sh    text eol=lf
+*.c     text eol=lf
+*.h     text eol=lf
+*.java  text eol=lf
+*.kts   text eol=lf
+*.xml   text eol=lf
+*.md    text eol=lf
+*.properties text eol=lf
+gradlew text eol=lf
+*.bat   text eol=crlf
+
+*.zip   binary
+*.jar   binary
+*.so    binary
+*.bundle binary
