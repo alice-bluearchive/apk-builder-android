@@ -75,6 +75,17 @@ public final class MainActivity extends Activity {
         shell.addView(input, new FrameLayout.LayoutParams(1, 1));
         setContentView(shell);
 
+        /* 首次布局完成才知道真实宽度，这时把列数收到 60 上下，免得每条命令都折行 */
+        term.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                       int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                term.removeOnLayoutChangeListener(this);
+                term.fitColumns(64, 8f);
+                textSp = term.getTextSizeSp();
+            }
+        });
+
         term.setCallbacks(new TerminalView.Callbacks() {
             @Override
             public void onResize(int rows, int cols) {
@@ -132,7 +143,7 @@ public final class MainActivity extends Activity {
             session = TerminalSession.start(
                     new String[]{bash, "-i"},
                     bootstrap.envArray(),
-                    bootstrap.getHome().getAbsolutePath(),
+                    bootstrap.homePath(),
                     emu);
 
             session.setListener(new TerminalSession.Listener() {

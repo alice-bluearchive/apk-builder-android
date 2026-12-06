@@ -120,6 +120,22 @@ public final class TerminalView extends View {
         return textSizePx / getResources().getDisplayMetrics().scaledDensity;
     }
 
+    /**
+     * 手机竖屏按 14sp 排不下 40 列，敲一条 `java -version` 都要折行。
+     * 首次布局后按目标列数收一次字号（cellW 与字号近似线性，一次算够）。
+     * 只缩不放：字号已经够小就保持原样，用户后面还能用菜单里的缩放调回去。
+     */
+    public void fitColumns(int targetCols, float minSp) {
+        if (emu == null || getWidth() <= 0 || cellW <= 0f) return;
+        int now = (int) (getWidth() / cellW);
+        if (now <= 0 || now >= targetCols) return;
+        float sp = getTextSizeSp();
+        float want = sp * now / targetCols;
+        if (want < minSp) want = minSp;
+        if (want >= sp - 0.05f) return;
+        setTextSizeSp(want);
+    }
+
     private void updateMetrics() {
         textPaint.getFontMetricsInt(fm);
         cellH = fm.descent - fm.ascent;

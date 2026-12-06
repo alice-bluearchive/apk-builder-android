@@ -67,6 +67,18 @@ public final class Bootstrap {
         return home;
     }
 
+    /**
+     * HOME 与 chdir 用同一个写法。getcwd() 会把 /data/user/0/... 规范化成 /data/data/...，
+     * 而 bash 的 \w 靠字符串前缀把 $HOME 缩成 ~ —— 两边写法不一致就永远显示全路径。
+     */
+    public String homePath() {
+        try {
+            return home.getCanonicalPath();
+        } catch (IOException e) {
+            return home.getAbsolutePath();
+        }
+    }
+
     public File getPrefix() {
         return prefix;
     }
@@ -279,7 +291,7 @@ public final class Bootstrap {
         String nat = nativeDir.getAbsolutePath();
 
         env.put("PREFIX", sp);
-        env.put("HOME", home.getAbsolutePath());
+        env.put("HOME", homePath());
         env.put("TMPDIR", tmp.getAbsolutePath());
         env.put("JAVA_IO_TMPDIR", tmp.getAbsolutePath());
 
