@@ -1,4 +1,4 @@
-import com.termide.git.*;
+import com.apkbuilder.studio.git.*;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;

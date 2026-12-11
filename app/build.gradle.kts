@@ -3,15 +3,15 @@ plugins {
 }
 
 android {
-    namespace = "com.termide"
+    namespace = "com.apkbuilder.studio"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.termide"
+        applicationId = "com.apkbuilder.studio"
         minSdk = 24
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.2"
+        versionCode = 13
+        versionName = "1.3"
 
         // 只做 arm64：内嵌的 JDK / Termux 用户态 / SDK 工具都是 aarch64 的 ELF
         ndk {

@@ -29,7 +29,8 @@
   和 AS 的工具窗口按钮一个位置
 - **编辑器标签**：文件类型色块 + 文件名 + `×`，脏标记 `*`；选中标签底色与编辑器一致、
   顶部压 2dp 蓝线，视觉上和下方内容连成一片
-- **底部 Terminal**：点标题栏折叠/展开，`⤢` 全屏（隐藏编辑器和标签），`×` 折叠；
+- **底部 Terminal**：`⤢` 全屏（隐藏编辑器和标签），`×` 直接关掉整个面板（连标题条一起收，
+  键盘也一起收），点左侧终端图标再打开；
   终端不再是标签页，而是和 AS 一样的工具窗口
 - **Project 面板**：从工具条右侧滑出（不是屏幕边缘），行内「展开箭头 + 类型图标 + 文件名」，
   选中行铺深蓝底；点标题栏的路径可以切换根目录（`~` / `/sdcard` / `/sdcard/TermIDE` / 手输），
@@ -118,8 +119,8 @@
 - **标签**：`ui/TabBar` 的 chip 自己铺底色（`SURFACE` / 选中时 `ED_BG`），
   父容器铺 `LINE`、chip 之间留 1dp 缝，缝里透出的就是分隔线；
   选中标签顶部压 2dp 蓝线。**别把底色铺在 body 上**：顶部那条线隐藏时会露出父容器的线色。
-- **工具窗口**：终端是 `work` 里最后一个子 view，三态（折叠 28dp / 常规 196dp /
-  全屏 weight=1）。切全屏时把标签栏和编辑器 `GONE`，高度靠 `LayoutParams.weight`
+- **工具窗口**：终端是 `work` 里最后一个子 view，三态（关闭 GONE / 常规 196dp /
+  全屏 weight=1）。关闭态整块 `GONE`，不留 28dp 标题条 —— 留一条会让人以为「关不掉」。切全屏时把标签栏和编辑器 `GONE`，高度靠 `LayoutParams.weight`
   而不是重新 addView —— 这样 `TerminalView` 不会被 detach，pty 会话不受影响。
 - **当前行高亮**：画在 `CodeEditText.onDraw` 里 `super.onDraw` 之前，纵向用
   `getTotalPaddingTop() + getLineTop(line) - getScrollY()`；行号栏用同一个公式，
@@ -131,7 +132,7 @@
 
 ## 设备存储（/sdcard）
 
-私有目录（`/data/data/com.termide/files`）里的文件，文件管理器和数据线都看不到。
+私有目录（`/data/data/com.apkbuilder.studio/files`）里的文件，文件管理器和数据线都看不到。
 要「在 sdcard 里能找到」，只有两条路：
 
 1. **SAF**（`ACTION_OPEN_DOCUMENT_TREE`）：官方推荐，但拿到的是 `content://` URI，
@@ -161,7 +162,7 @@
 ```
 app/src/main/cpp/pty.c           伪终端 JNI
 app/src/main/cpp/java_shim.c     JVM 启动器（java / javac / gradle / jlink 入口）
-app/src/main/java/com/termide/
+app/src/main/java/com/apkbuilder/studio/
   MainActivity.java              IDE 外壳（工具栏 + 工具条 + 标签 + 工具窗口 + 状态栏）
   Bootstrap.java                 解压资产、建软链、写 Gradle 配置、注入环境变量
   Storage.java                   设备存储访问（MANAGE_EXTERNAL_STORAGE）
@@ -257,11 +258,11 @@ diff 用 `git diff` 的原始输出渲染（`DiffView`：绿底加行、红底�
 
 扩展就是一个目录：`manifest.json` + `classes.dex`（可选 assets）。用 `DexClassLoader`
 挂到主 App 的 ClassLoader 下面，反射出 `entryClass` 并 cast 成 `IExtension`。
-扩展工程里要放一份 `com.termide.ext.IExtension` / `ExtensionHost` 的同包名拷贝，
+扩展工程里要放一份 `com.apkbuilder.studio.ext.IExtension` / `ExtensionHost` 的同包名拷贝，
 编译时不打进扩展的 dex —— 运行时由主 App 提供，和 shared library 一个思路。
 
 ```sh
-javac -cp android.jar -d out src/com/termide/ext/*.java src/com/example/hello/*.java
+javac -cp android.jar -d out src/com/apkbuilder/studio/ext/*.java src/com/example/hello/*.java
 d8 --min-api 24 --lib android.jar --output dex out/com/example/hello/*.class
 # manifest.json + dex/classes.dex 一起 zip
 ```

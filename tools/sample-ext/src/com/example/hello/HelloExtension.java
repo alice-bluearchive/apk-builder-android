@@ -1,13 +1,13 @@
 package com.example.hello;
 
-import com.termide.ext.ExtensionHost;
-import com.termide.ext.IExtension;
+import com.apkbuilder.studio.ext.ExtensionHost;
+import com.apkbuilder.studio.ext.IExtension;
 
 /**
  * 示例扩展：演示 host API 的几个能力。
  *
  * 编译（PC 上）：
- *   javac -cp android.jar -d out src/com/termide/ext/*.java src/com/example/hello/*.java
+ *   javac -cp android.jar -d out src/com/apkbuilder/studio/ext/*.java src/com/example/hello/*.java
  *   d8 --min-api 24 --lib android.jar --output dex out/com/example/hello/*.class
  * 打包：manifest.json + classes.dex 一起 zip 起来。
  */

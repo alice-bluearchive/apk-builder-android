@@ -1,0 +1,8 @@
+{
+  "id": "hello",
+  "name": "Hello Snippet",
+  "version": "1.0",
+  "author": "TermIDE",
+  "description": "示例扩展：插入一行 Log.d、数一数当前文件多少行、插一段文件头注释。",
+  "entryClass": "com.example.hello.HelloExtension"
+}
