@@ -49,6 +49,23 @@ public final class Bootstrap {
     private static final String[] GRADLE_PARTS = {"gradle.part1.zip", "gradle.part2.zip"};
     /** 离线仓库：AGP 本体 + 构建工具 + androidx 依赖，三卷的目录也是互不重叠 */
     private static final String[] M2_PARTS = {"m2agp.part1.zip", "m2agp.part2.zip", "m2.zip"};
+    /** 离线仓库版本号：2 = 改成「解压完才写标记 + 三个分卷各查哨兵」 */
+    private static final String M2_VERSION = "2";
+    /**
+     * 每个分卷各挑几个「最后才会被解出来」的文件当哨兵。缺任何一个就说明这棵树是半成品。
+     * <p>
+     * 老版本只查 com/android/tools/build/gradle —— 那是 part1 里的东西，part1 一解完就为真，
+     * 于是「part2 解到一半被划掉」会永久留下一个缺 org/io/net 的仓库，gradle 解析 AGP 的
+     * 传递依赖时满屏 "Could not find org.sonatype.oss:oss-parent"，而且再也修不好。
+     */
+    private static final String[] M2_SENTINELS = {
+            "com/android/tools/build/gradle/8.7.2/gradle-8.7.2.jar",      // part1
+            "com/android/tools/build/builder/8.7.2/builder-8.7.2.pom",    // part1
+            "org/sonatype/oss/oss-parent/9/oss-parent-9.pom",             // part2
+            "org/codehaus/mojo/mojo-parent/74/mojo-parent-74.pom",        // part2
+            "io/grpc/grpc-core/1.57.0/grpc-core-1.57.0.jar",              // part2
+            "androidx/appcompat/appcompat/1.7.0/appcompat-1.7.0.pom",     // m2.zip
+    };
     /** 写进 gradle 启动脚本的幂等标记 */
     private static final String PATCH_MARK = "# TermIDE: 内置用户态没有 tr，改写成等价的 bash 单行";
 
@@ -306,16 +323,61 @@ public final class Bootstrap {
      * 脚本把仓库挂到所有仓库列表最前面。
      */
     private void stepRepos(Progress p) throws Exception {
-        if (new File(m2, "com/android/tools/build/gradle").isDirectory()) return;
+        File verFile = new File(files, ".m2-ver");
+        String have = readText(verFile).trim();
+
+        if (M2_VERSION.equals(have)) {
+            String gone = firstMissing(m2, M2_SENTINELS);
+            if (gone == null) return;
+            Log.w(TAG, "m2 incomplete, missing " + gone);
+        } else if (have.isEmpty()) {
+            /*
+             * 没有标记的老安装：如果哨兵齐全就补记一下，不要白重解 143 MB。
+             * 真机上升级上来的时候，绝大多数人是完整的。
+             */
+            if (firstMissing(m2, M2_SENTINELS) == null) {
+                writeText(verFile, M2_VERSION);
+                return;
+            }
+        }
 
         requireSpace(200, "离线仓库");
         p.line("› 解压离线 Maven 仓库（AGP + androidx，约 143 MB）…");
+
+        /*
+         * 先解到 m2.tmp，验完再整体改名。直接往 m2 里解的话，中途被杀会留下
+         * 「文件在、内容是断的」—— isFile() 看不出来，gradle 只会报 zip 损坏，
+         * 而且下次启动照样跳过。改名是原子的，正式目录永远只有完整树。
+         */
+        File tmpDir = new File(files, "m2.tmp");
+        Fs.deleteTree(tmpDir);
         Fs.deleteTree(m2);
         //noinspection ResultOfMethodCallIgnored
-        m2.mkdirs();
+        tmpDir.mkdirs();
         for (String part : M2_PARTS) {
-            unzipAsset(part, m2, p);
+            unzipAsset(part, tmpDir, p);
         }
+
+        String missing = firstMissing(tmpDir, M2_SENTINELS);
+        if (missing != null) {
+            Fs.deleteTree(tmpDir);
+            throw new IOException("离线仓库解压不完整（缺 " + missing
+                    + "），可能是存储空间不足，清出空间后重启应用会重试");
+        }
+        //noinspection ResultOfMethodCallIgnored
+        if (!tmpDir.renameTo(m2)) {
+            Fs.deleteTree(tmpDir);
+            throw new IOException("离线仓库改名失败：" + m2.getAbsolutePath());
+        }
+        writeText(verFile, M2_VERSION);
+    }
+
+    /** 返回第一个缺失的哨兵（相对路径），全在就返回 null */
+    private static String firstMissing(File base, String[] sentinels) {
+        for (String s : sentinels) {
+            if (!new File(base, s).isFile()) return s;
+        }
+        return null;
     }
 
     private void unzipAsset(String asset, File dest, Progress p) throws IOException {
