@@ -11,3 +11,6 @@ tools/sample-ext/out/
 tools/sample-ext/dex/
 tools/sample-ext/build/
 tools/sample-ext/hello.zip
+
+# 发布用的重命名副本
+dist/
