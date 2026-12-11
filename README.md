@@ -2,7 +2,34 @@
 
 一个把 Linux 用户态、JDK、Android SDK 和 Gradle 装进 APK 的安卓终端。
 
-**当前阶段（v0.5）：全屏终端，能跑 bash / java / javac / gradle，能离线构建出 APK。**
+**当前阶段（v0.9）：带 IDE 外壳 —— 文件树、多标签、可编辑高亮编辑器、终端，终端里能跑 gradle 离线出包。**
+
+## 界面
+
+```
+┌──────────────────────────────────────┐
+│ ☰  MainActivity.java          ▶   ⋯ │  工具栏
+│    ~/hello/app/src/main/java/...     │
+├──────────────────────────────────────┤
+│  >_ 终端  │ ▪ MainActivity.java  ×  │  标签栏
+├──────────────────────────────────────┤
+│  1  package com.hello;               │
+│  2                                   │  编辑器
+│  3  import android.app.Activity;     │
+│  4  ...                              │
+├──────────────────────────────────────┤
+│ 行 4，列 8    Java    UTF-8    保存  │  状态栏（文件标签）
+└──────────────────────────────────────┘
+```
+
+- **☰ 抽屉**：`~/` 下的文件树，点目录展开、点文件开标签；长按重命名/删除/复制路径；
+  `＋` 新建文件或文件夹；默认展开内置示例 `~/hello`
+- **标签**：终端和文件混排，文件带 `●` 脏标记，`×` 关闭（终端标签不允许关）
+- **▶ 构建**：从当前文件向上找 `settings.gradle` 定位工程根，切回终端执行
+  `cd <工程> && gradle assembleDebug`
+- **编辑器**：行号、当前行高亮、Java/Kotlin/XML/Gradle/Shell/JSON/Properties/Markdown
+  语法着色、软换行、`Ctrl+S` 保存、2 MB 上限
+- **⋯ 菜单**：保存 / 全部保存 / 关闭 / 清屏 / Ctrl-C / 字号 / 重启会话
 
 ## 它做了什么
 
@@ -15,6 +42,8 @@
 | Android SDK | `sdk.zip` → `files/sdk`（`platforms/android-35` + build-tools 骨架）；`aapt2` / `zipalign` 以软链指回 `nativeLibraryDir`，`aapt` / `aidl` / `dexdump` / `split-select` 指向 `libtoolstub.so`（只为过 AGP 的存在性检查） |
 | Gradle 8.11.1 | `gradle.part{1,2}.zip` → `files/gradle/gradle-8.11.1`；`gradle` 也是同一个 shim，按 argv[0] 分流成 `exec bash $GRADLE_HOME/bin/gradle` |
 | 离线 AGP | `m2agp.part{1,2}.zip` + `m2.zip` → `files/m2`（AGP 8.7.2、工具链 31.7.2、r8 8.13.17、androidx）；`$GRADLE_USER_HOME/init.d` 自动挂载 |
+| 文件树 | `ui/FileTreeView`：把树拍平成带 depth 的 List 交给 ListView，展开/收起只重算列表，缩进用 padding 表达 |
+| 编辑器 | `ui/CodeEditor`：左边独立的 Gutter View 画行号，右边 EditText 软换行；`ui/SyntaxHighlighter` 是手写的顺序扫描器，防抖 180 ms 整篇重着色 |
 
 ## 为什么可执行文件都是软链
 
@@ -107,3 +136,24 @@ cd ~/hello && gradle assembleDebug      # 见下：内置示例工程
 - 终端不支持鼠标上报、括号粘贴、OSC 52（剪贴板）
 - 备用屏（`?1049`）能切，但不做保存/恢复的完整语义
 - 构建只验证过 `assembleDebug`（`installDebug` 需要 adb，暂不支持）
+- 编辑器没有自动缩进、括号补全、撤销栈（系统 EditText 自带的基础撤销仍在）
+- 文件树只以 `~/` 为根，没有「打开任意目录」
+
+## 编辑器：为什么行号不画在 EditText 里
+
+`TextView.onDraw` 的 canvas 已经被它自己 `translate` 到 padding 内侧，而且滚动偏移
+是在 `View.draw(canvas, parent, time)` 里由父容器减掉的 —— 在里面画东西时，「屏幕坐标」
+和「Layout 坐标」差着两层，靠公式反推容易错。
+
+所以拆成两个并排的 View：左边 `Gutter` 自己不滚动，canvas 原点就是自己左上角，
+行号位置直接用
+
+```
+y = text.getTotalPaddingTop() + layout.getLineBaseline(line) - text.getScrollY()
+```
+
+右边 `EditText` 每次 `onScrollChanged` 通知 Gutter 重绘。软换行时一个逻辑行占多个
+视觉行，行号只画在 `layout.getLineStart(v)` 前一个字符是 `\n`（或 v==0）的位置。
+
+着色用自定义的 `SynSpan extends ForegroundColorSpan`，重扫时只清自己的 span，
+不碰光标和选区；超过 300 KB 的文件直接放弃着色，避免滚动掉帧。
