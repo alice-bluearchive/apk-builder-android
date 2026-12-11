@@ -56,6 +56,15 @@
    `sdk.zip` 是从 Windows SDK 目录抄的骨架，里面只有 `xxx.exe`，所以
    `Bootstrap.stepLinks()` 会把不带后缀的名字逐个补成软链（真跑的是 `aapt2` /
    `zipalign`，另外四个指向 `libtoolstub.so` 只为过存在性检查）。
+9. **`jlink` / `jmod` 也得是 shim**：source ≥ 9 时 AGP 要做 `JdkImageTransform`，
+   实际命令是 `javac --system=none --patch-module=java.base=…` →
+   `jmod create --target-platform LINUX-OTHER` →
+   `jlink --module-path … --add-modules java.base --output … --disable-plugin system-modules`。
+   JDK 的 `bin/jlink` 同样是 6 KB launcher（靠 libjli 从 `/proc/self/exe` 反推
+   java.home），在 data 目录里既不能 exec、也找不到 home。shim 里有一张
+   「名字 → 模块 → 主类」的表，用 `--add-modules` 把模块解析出来再调 main：
+   `jlink`/`jmod` 都在 `jdk.jlink` 模块（没有 `jdk.jmod` 这个模块），
+   `jar` 在 `jdk.jartool`，`keytool` 在 `java.base`。
 
 ## 目录
 

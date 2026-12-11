@@ -550,6 +550,17 @@ public final class Bootstrap {
             Fs.forceLink(new File(jre, "bin/javac"), shim);
             /* gradle 也是同一个 shim：它按 argv[0] 分流成「exec bash <GRADLE_HOME>/bin/gradle」 */
             Fs.forceLink(new File(prefix, "bin/gradle"), shim);
+
+            /*
+             * JDK 自带的工具同理：bin/jlink 之类都是 6 KB 的 launcher，靠 libjli 从
+             * /proc/self/exe 反推 java.home，软链到 nativeLibraryDir 之后必然失败。
+             * shim 里有一张表，按 argv[0] 找到「模块 + 主类」直接跑。
+             * jlink / jmod 是 AGP 的 JdkImageTransform 用的（source ≥ 9 必走）。
+             */
+            String[] jdkTools = {"jlink", "jmod", "jar", "keytool"};
+            for (String t : jdkTools) {
+                Fs.forceLink(new File(jre, "bin/" + t), shim);
+            }
         }
 
         linked += linkTool("aapt2", "libaapt2.so");

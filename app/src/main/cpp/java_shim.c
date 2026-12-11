@@ -170,6 +170,9 @@ typedef struct {
     char **appArgs;
     int appArgc;
     int wantInfo;
+    /* 非 NULL 时加 --add-modules：jlink/jmod 这些工具的类在具名模块里，
+       不解析模块的话 Class.forName 根本看不到 */
+    const char *addModule;
 } Ctx;
 
 static void add_opt(Ctx *c, char *s) {
@@ -246,6 +249,31 @@ static int launch_java(Ctx *c, const char *home) {
     add_opt(c, opt_kv("-Dsun.boot.library.path", join_path(home, LIB_SUBDIR)));
     add_opt(c, opt_kv("-Djava.library.path", join_path(home, LIB_SUBDIR)));
     if (c->classpath && *c->classpath) add_opt(c, opt_kv("-Djava.class.path", c->classpath));
+    /*
+     * --add-modules 是 HotSpot 自己解析的（libjvm 里能搜到这个字面量），
+     * 所以走 JNI_CreateJavaVM 也能生效。jlink 的类在 jdk.jlink 里，
+     * 而这个模块默认不在 boot layer 的根集合里，不加就 Class.forName 不到。
+     *
+     * --add-exports 是多余的保险：JNI 本来就不做访问检查，但加上之后
+     * 「设备上跑的」和「桌面上验证过的」就是同一条路径了。
+     */
+    if (c->addModule && *c->addModule) {
+        add_opt(c, opt_kv("--add-modules", c->addModule));
+        if (c->mainClass) {
+            /* 主类是点分名，包名就是最后一个点之前的部分 */
+            const char *dot = strrchr(c->mainClass, '.');
+            if (dot && dot != c->mainClass) {
+                size_t pn = (size_t) (dot - c->mainClass);
+                size_t n = strlen(c->addModule) + pn + 40;
+                char *s = malloc(n);
+                if (s) {
+                    snprintf(s, n, "--add-exports=%s/%.*s=ALL-UNNAMED",
+                             c->addModule, (int) pn, c->mainClass);
+                    add_opt(c, s);
+                }
+            }
+        }
+    }
 
     const char *tmp = getenv("JAVA_IO_TMPDIR");
     if (tmp && *tmp) add_opt(c, opt_kv("-Djava.io.tmpdir", tmp));
@@ -531,6 +559,30 @@ static int launch_gradle(int argc, char **argv) {
 }
 #endif
 
+/*
+ * JDK 的 bin/ 下每个工具都是一个 6 KB 的 launcher，逻辑是「让 libjli 从
+ * /proc/self/exe 反推 java.home，再跑某个模块里的 main」。软链到
+ * nativeLibraryDir 之后反推必然失败（java 就是这么栽的），所以这里按表分发：
+ * 直接 --add-modules 把模块解析出来，再调它的 main。
+ *
+ * 真被用到的目前只有 jlink / jmod —— AGP 的 JdkImageTransform 就是
+ * javac --system=none → jmod create → jlink，少一个 source ≥ 9 就编不了。
+ */
+typedef struct {
+    const char *name;
+    const char *module;
+    const char *mainClass;
+} JdkTool;
+
+static const JdkTool JDK_TOOLS[] = {
+    {"jlink",   "jdk.jlink",   "jdk.tools.jlink.internal.Main"},
+    /* jmod 和 jlink 同属 jdk.jlink 模块，没有单独的 jdk.jmod */
+    {"jmod",    "jdk.jlink",   "jdk.tools.jmod.Main"},
+    {"jar",     "jdk.jartool", "sun.tools.jar.Main"},
+    {"keytool", "java.base",   "sun.security.tools.keytool.Main"},
+    {NULL, NULL, NULL}
+};
+
 int main(int argc, char **argv) {
     disable_heap_pointer_tagging("main");
 
@@ -565,11 +617,24 @@ int main(int argc, char **argv) {
     Ctx c;
     memset(&c, 0, sizeof c);
 
+    const JdkTool *tool = NULL;
+    for (int i = 0; JDK_TOOLS[i].name; i++) {
+        if (!strcmp(name, JDK_TOOLS[i].name)) {
+            tool = &JDK_TOOLS[i];
+            break;
+        }
+    }
+
     /*
      * javac 的参数（-d / -source / -cp …）是 javac 自己解析的，不能当 VM 选项；
      * 所以整条命令行原样交给 JavacMain，只额外把 aptools.jar 挂到 classpath 上。
      */
-    if (!strcmp(name, "javac")) {
+    if (tool) {
+        c.mainClass = (char *) tool->mainClass;
+        c.addModule = tool->module;
+        c.appArgs = args.n > 1 ? &args.v[1] : NULL;
+        c.appArgc = args.n > 1 ? args.n - 1 : 0;
+    } else if (!strcmp(name, "javac")) {
         c.mainClass = (char *) "JavacMain";
         c.appArgs = args.n > 1 ? &args.v[1] : NULL;
         c.appArgc = args.n > 1 ? args.n - 1 : 0;
