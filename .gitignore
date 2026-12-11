@@ -14,3 +14,14 @@ tools/sample-ext/hello.zip
 
 # 发布用的重命名副本
 dist/
+
+# 大体积工具链资产（合计约 340 MB）：不进版本库，由 tools/fetch-assets.sh
+# 在构建时从上游下载并重新打包；本地跑一次脚本后同样会被这里忽略。
+app/src/main/assets/termux.zip
+app/src/main/assets/jdk.zip
+app/src/main/assets/sdk.zip
+app/src/main/assets/gradle.part1.zip
+app/src/main/assets/gradle.part2.zip
+app/src/main/assets/m2.zip
+app/src/main/assets/m2agp.part1.zip
+app/src/main/assets/m2agp.part2.zip
