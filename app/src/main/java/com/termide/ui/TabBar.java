@@ -61,6 +61,14 @@ public final class TabBar extends HorizontalScrollView {
     }
 
     public int add(String title) {
+        return add(title, title);
+    }
+
+    /**
+     * @param badgeName 用来选图标/底色的名字。diff 标签的标题是 "foo.java (diff)"，
+     *                  但徽标仍要按 foo.java 来认，所以单独传一份。
+     */
+    public int add(String title, String badgeName) {
         Chip chip = new Chip(getContext());
         chip.index = chips.size();
         chips.add(chip);
@@ -70,13 +78,13 @@ public final class TabBar extends HorizontalScrollView {
         lp.rightMargin = 1;   // 透出父容器底色，形成 1dp 竖分隔
         row.addView(chip, lp);
 
-        chip.bind(title, false);
+        chip.bind(title, badgeName, false);
         return chip.index;
     }
 
     public void setTitle(int i, String title, boolean dirty) {
         if (i < 0 || i >= chips.size()) return;
-        chips.get(i).bind(title, dirty);
+        chips.get(i).bind(title, title, dirty);
     }
 
     public void remove(int i) {
@@ -180,8 +188,8 @@ public final class TabBar extends HorizontalScrollView {
             });
         }
 
-        void bind(String text, boolean dirty) {
-            badge.bind(text);
+        void bind(String text, String badgeName, boolean dirty) {
+            badge.bind(badgeName == null ? text : badgeName);
             title.setText(dirty ? text + " *" : text);
         }
 

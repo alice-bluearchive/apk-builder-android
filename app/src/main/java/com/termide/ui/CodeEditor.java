@@ -174,6 +174,17 @@ public final class CodeEditor extends LinearLayout {
         return text.getText().toString();
     }
 
+    /** 在光标处插入文本（扩展生成代码片段用），会正常触发 dirty / 高亮 */
+    public void insert(String s) {
+        if (s == null || s.isEmpty()) return;
+        int a = Math.min(text.getSelectionStart(), text.getSelectionEnd());
+        int b = Math.max(text.getSelectionStart(), text.getSelectionEnd());
+        if (a < 0) a = b = text.getText().length();
+        text.getText().replace(a, b, s);
+        text.setSelection(Math.min(a + s.length(), text.getText().length()));
+        focus();
+    }
+
     public void setListener(Listener l) {
         this.listener = l;
     }

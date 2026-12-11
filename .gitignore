@@ -4,3 +4,10 @@ local.properties
 *.iml
 .idea/
 app/build/
+
+# 桌面验证用的临时产物
+tools/gittest/out/
+tools/sample-ext/out/
+tools/sample-ext/dex/
+tools/sample-ext/build/
+tools/sample-ext/hello.zip

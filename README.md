@@ -228,3 +228,43 @@ y = text.getTotalPaddingTop() + layout.getLineBaseline(line) - text.getScrollY()
 
 着色用自定义的 `SynSpan extends ForegroundColorSpan`，重扫时只清自己的 span，
 不碰光标和选区；超过 300 KB 的文件直接放弃着色，避免滚动掉帧。
+
+## Git：直接用用户态里那个 git
+
+没有引 JGit。这个 App 的构建链是「零第三方依赖 + 手机上离线 gradle」，
+多一个 jar 就要往 `m2.zip` 里塞一份闭包，还会和 Android 的 `java.nio` 打架。
+而 `termux.zip` 的 exec-map 里本来就有 `bin/git`（`libgit.so`），功能完整、
+行为跟桌面一致 —— 解析它的 `--porcelain=v1 -z` 比自己去实现 pack/index 靠谱得多。
+
+```
+$PREFIX/bin/git -C <repo> -c core.quotepath=false -c safe.directory=* status --porcelain=v1 -z
+```
+
+- `safe.directory=*`：`/sdcard` 走 FUSE，文件 uid 和 App 对不上，git 2.35+ 会报
+  "detected dubious ownership" 直接罢工。
+- `GIT_TERMINAL_PROMPT=0` + `GIT_ASKPASS=echo`：没有终端可问，任何凭据交互都立刻失败，
+  不能把 UI 卡住。
+- 这个 git 是 **NO_CURL** 编的：`https://` 的远程拉不动，`git://` 和本地路径可以。
+  面板里只做「设置 origin」，push/pull 请到终端里做（那里有完整的报错）。
+- `-c user.name/user.email` 每次都从 SharedPreferences 带进去（默认 `TermIDE`），
+  否则新机器上 `git commit` 会直接失败。
+
+面板本身是 AS 的 Git 工具窗口：分支栏（切换/新建/删除/远程）、`Changes` / `Log` 两个
+列表、分组显示「已暂存 / 未暂存」、长按暂存/丢弃、点一行开一个 diff 标签页。
+diff 用 `git diff` 的原始输出渲染（`DiffView`：绿底加行、红底减行、蓝底 hunk）。
+
+## 扩展：manifest.json + classes.dex
+
+扩展就是一个目录：`manifest.json` + `classes.dex`（可选 assets）。用 `DexClassLoader`
+挂到主 App 的 ClassLoader 下面，反射出 `entryClass` 并 cast 成 `IExtension`。
+扩展工程里要放一份 `com.termide.ext.IExtension` / `ExtensionHost` 的同包名拷贝，
+编译时不打进扩展的 dex —— 运行时由主 App 提供，和 shared library 一个思路。
+
+```sh
+javac -cp android.jar -d out src/com/termide/ext/*.java src/com/example/hello/*.java
+d8 --min-api 24 --lib android.jar --output dex out/com/example/hello/*.class
+# manifest.json + dex/classes.dex 一起 zip
+```
+
+示例扩展的源码在 `tools/sample-ext/`，打好的包在 `assets/extensions/hello.zip`，
+扩展管理页的「安装示例扩展」会把它装进去。装完 ⋯ 菜单里会多出三条命令。

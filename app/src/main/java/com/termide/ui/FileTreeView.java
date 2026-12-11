@@ -108,25 +108,38 @@ public final class FileTreeView extends LinearLayout {
         title.setTextSize(11f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextColor(Theme.TEXT);
+        /* 关掉字体上下留白，否则 36dp 的标题栏里文字会整体偏下 2~3dp */
+        title.setIncludeFontPadding(false);
+        title.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(title);
 
+        /*
+         * 路径标签以前是 MATCH_PARENT 高 + 默认 gravity(TOP)，于是 "~ ▾" 贴着
+         * 标题栏上边缘，被裁掉半个字 —— 截图里那个残字就是它。TextView 的
+         * gravity 默认是 TOP，给满高就必须自己居中。
+         */
         pathView = new TextView(c);
-        pathView.setTextSize(9.5f);
+        pathView.setTextSize(10f);
         pathView.setTypeface(Typeface.MONOSPACE);
-        pathView.setTextColor(Theme.TEXT_FAINT);
+        pathView.setTextColor(Theme.TEXT_DIM);
         pathView.setSingleLine(true);
         pathView.setEllipsize(TextUtils.TruncateAt.START);
+        pathView.setIncludeFontPadding(false);
+        pathView.setGravity(Gravity.CENTER_VERTICAL);
         pathView.setPadding(Theme.dp(c, 7), 0, 0, 0);
         pathView.setOnClickListener(v -> showRootMenu());
         head.addView(pathView, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
         head.addView(iconBtn(ToolIcon.MORE, "更多", v -> showMore()));
-        head.addView(iconBtn(ToolIcon.FOLDER, "新建", v -> {
+        head.addView(iconBtn(ToolIcon.PLUS, "新建", v -> {
             if (listener != null) listener.onRequestNew(lastDir != null ? lastDir : root);
         }));
-        head.addView(iconBtn(ToolIcon.EXPAND, "刷新", v -> refresh()));
+        /* 以前这里用的是 ⛶（四角展开），和工具窗口的「最大化」撞脸，换成环形箭头 */
+        head.addView(iconBtn(ToolIcon.REFRESH, "刷新", v -> refresh()));
 
-        addView(head, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(c, 36)));
+        /* 和主工具栏同高（40dp）：抽屉打开时两边的标题栏能连成一条线 */
+        addView(head, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                Theme.dp(c, Theme.TOOLBAR_H)));
 
         View divider = new View(c);
         divider.setBackgroundColor(Theme.LINE);

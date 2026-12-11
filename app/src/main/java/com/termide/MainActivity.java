@@ -25,12 +25,18 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.termide.ext.ExtensionManager;
+import com.termide.git.GitChange;
+import com.termide.git.GitPanel;
+import com.termide.git.GitRepo;
+import com.termide.git.GitRunner;
 import com.termide.terminal.KeyMapper;
 import com.termide.terminal.TerminalEmulator;
 import com.termide.terminal.TerminalInput;
 import com.termide.terminal.TerminalSession;
 import com.termide.terminal.TerminalView;
 import com.termide.ui.CodeEditor;
+import com.termide.ui.DiffView;
 import com.termide.ui.FileTreeView;
 import com.termide.ui.SyntaxHighlighter;
 import com.termide.ui.TabBar;
@@ -83,7 +89,7 @@ public final class MainActivity extends Activity {
     private FrameLayout editorArea;
     private View welcome;
     private LinearLayout toolWindow;
-    private LinearLayout twBody;
+    private FrameLayout twBody;
     private LinearLayout keyRow;
     private LinearLayout statusBar;
     private TextView statusLeft;
@@ -93,6 +99,19 @@ public final class MainActivity extends Activity {
     /* 左侧工具条 */
     private View projectItem;
     private View terminalItem;
+    private View gitItem;
+
+    /* 工具窗口里的两个标签页 */
+    private static final int TOOL_TERMINAL = 0;
+    private static final int TOOL_GIT = 1;
+    private int toolTab = TOOL_TERMINAL;
+    private View termBox;
+    private GitPanel gitPanel;
+    private View[] toolTabViews = new View[2];
+
+    /* 扩展 */
+    private ExtensionManager ext;
+    private TextView statusBranch;
 
     /* 抽屉 */
     private FrameLayout shell;
@@ -105,8 +124,12 @@ public final class MainActivity extends Activity {
     /* ---------------- 标签 ---------------- */
     private static final class Tab {
         String title;
+        /** 徽标按这个算类型，diff 标签的标题带后缀但徽标仍按原文件名 */
+        String badgeName;
         File file;
         CodeEditor editor;
+        View view;
+        boolean diff;
         int line = 1;
         int col = 1;
     }
@@ -183,6 +206,7 @@ public final class MainActivity extends Activity {
         buildShell();
         applyTwState();
         selectTab(-1);
+        initExtensions();
 
         term.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
@@ -286,7 +310,11 @@ public final class MainActivity extends Activity {
         drawer.setVisibility(View.GONE);
 
         scrim = new View(this);
-        scrim.setBackgroundColor(0x99000000);
+        /*
+         * 遮罩别太黑：深色主题下 60% 黑会把工具栏和左侧工具条压成一片死黑，
+         * 看着像 App 挂了。20% 足够分出层次，点一下仍然能关抽屉。
+         */
+        scrim.setBackgroundColor(0x33000000);
         scrim.setVisibility(View.GONE);
         scrim.setOnClickListener(v -> closeDrawer());
 
@@ -304,14 +332,27 @@ public final class MainActivity extends Activity {
         setContentView(shell);
 
         shell.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int cut = 0;
+            if (Build.VERSION.SDK_INT < 28) return;
             WindowInsets ins = v.getRootWindowInsets();
-            if (ins != null && Build.VERSION.SDK_INT >= 28 && ins.getDisplayCutout() != null) {
-                cut = ins.getDisplayCutout().getSafeInsetTop();
-            }
-            if (cut > 0 && root.getPaddingTop() != cut) {
-                root.setPadding(0, cut, 0, 0);
-                drawer.setPadding(0, cut, 0, 0);
+            if (ins == null || ins.getDisplayCutout() == null) return;
+            int cut = ins.getDisplayCutout().getSafeInsetTop();
+            if (cut <= 0) return;
+
+            /*
+             * 有些 ROM 在「不画到状态栏下面」时，也会把状态栏高度算进
+             * safeInsetTop。直接拿它当 padding 就会叠两层：窗口已经把内容
+             * 压下来 52px，再补 52px，顶上白白多出 26dp 的空带（截图里
+             * Project 标题下面那截空就是这个）。
+             *
+             * 所以先看自己现在离屏幕顶有多远：已经让开了就不补，
+             * 只有真的贴到 0（全屏沉浸）时才补差值。
+             */
+            int[] loc = new int[2];
+            v.getLocationOnScreen(loc);
+            int need = Math.max(0, cut - loc[1]);
+            if (need != root.getPaddingTop()) {
+                root.setPadding(0, need, 0, 0);
+                drawer.setPadding(0, need, 0, 0);
             }
         });
     }
@@ -397,6 +438,9 @@ public final class MainActivity extends Activity {
         });
         strip.addView(terminalItem, lp(dp(Theme.TOOLBAR_W), dp(Theme.TOOLBAR_W)));
 
+        gitItem = stripItem(ToolIcon.BRANCH, "Git", v -> selectToolTab(TOOL_GIT));
+        strip.addView(gitItem, lp(dp(Theme.TOOLBAR_W), dp(Theme.TOOLBAR_W)));
+
         strip.addView(new View(this), lpw(1, 0, 1f));
 
         strip.addView(stripItem(ToolIcon.SLIDERS, "设置", v -> showMenu()),
@@ -469,54 +513,168 @@ public final class MainActivity extends Activity {
         topLine.setBackgroundColor(Theme.LINE);
         tw.addView(topLine, lp(MP, 1));
 
-        /* ---- 标题栏 ---- */
+        /* ---- 标题栏：左边 Terminal / Git 两个页签，右边最大化 / 折叠 ---- */
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(dp(8), 0, dp(2), 0);
+        head.setPadding(dp(2), 0, dp(2), 0);
         head.setBackgroundColor(Theme.SURFACE);
 
-        ToolIcon twIcon = new ToolIcon(this, ToolIcon.TERMINAL, 12);
-        twIcon.setColor(Theme.TEXT_DIM);
-        head.addView(twIcon, lp(dp(13), dp(13)));
-
-        TextView twTitle = new TextView(this);
-        twTitle.setText("Terminal");
-        twTitle.setTextSize(10.5f);
-        twTitle.setTextColor(Theme.TEXT_DIM);
-        twTitle.setPadding(dp(6), 0, 0, 0);
-        head.addView(twTitle);
+        toolTabViews[TOOL_TERMINAL] = new ToolTab(ToolIcon.TERMINAL, "Terminal", TOOL_TERMINAL);
+        toolTabViews[TOOL_GIT] = new ToolTab(ToolIcon.BRANCH, "Git", TOOL_GIT);
+        head.addView(toolTabViews[TOOL_TERMINAL], lp(WC, MP));
+        head.addView(toolTabViews[TOOL_GIT], lp(WC, MP));
 
         head.addView(new View(this), lpw(0, 1, 1f));
 
-        head.addView(toolButton(ToolIcon.EXPAND, 11, "最大化", v -> {
-            setTwState(twState == TW_FULL ? TW_NORMAL : TW_FULL);
-        }), lp(dp(28), dp(28)));
+        head.addView(toolButton(ToolIcon.EXPAND, 11, "最大化", v ->
+                setTwState(twState == TW_FULL ? TW_NORMAL : TW_FULL)), lp(dp(28), dp(28)));
 
         head.addView(toolButton(ToolIcon.CLOSE, 11, "折叠", v -> setTwState(TW_COLLAPSED)),
                 lp(dp(28), dp(28)));
 
-        head.setOnClickListener(v -> {
-            setTwState(twState == TW_COLLAPSED ? TW_NORMAL : TW_COLLAPSED);
-        });
-
         tw.addView(head, lp(MP, dp(Theme.TW_HEAD_H)));
 
-        /* ---- 终端 ---- */
-        twBody = new LinearLayout(this);
-        twBody.setOrientation(LinearLayout.VERTICAL);
+        /* ---- 内容：终端和 Git 面板叠在一个 Frame 里，切页签只换可见性 ---- */
+        twBody = new FrameLayout(this);
         twBody.setBackgroundColor(Theme.BG);
-        twBody.addView(term, lpw(MP, 0, 1f));
+
+        termBox = new FrameLayout(this);
+        ((FrameLayout) termBox).addView(term, new FrameLayout.LayoutParams(MP, MP));
+        twBody.addView(termBox, new FrameLayout.LayoutParams(MP, MP));
+
+        gitPanel = new GitPanel(this, gitHost);
+        gitPanel.setVisibility(View.GONE);
+        twBody.addView(gitPanel, new FrameLayout.LayoutParams(MP, MP));
 
         twHeightPx = dp(196);
         tw.addView(twBody, lp(MP, twHeightPx));
 
-        /* ---- 功能键 ---- */
+        /* ---- 功能键：只有终端页签需要 ---- */
         keyRow = buildKeyRow();
         tw.addView(keyRow, lp(MP, dp(Theme.KEYROW_H)));
 
+        applyToolTab();
         return tw;
     }
+
+    /** 工具窗口页签：图标 + 文字 + 底部 2dp 蓝线 */
+    private final class ToolTab extends FrameLayout {
+        private final ToolIcon icon;
+        private final TextView label;
+        private final View underline;
+
+        ToolTab(int iconType, String text, int which) {
+            super(MainActivity.this);
+            setClickable(true);
+            setBackground(pressBg(0));
+
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(7), 0, dp(9), 0);
+
+            icon = new ToolIcon(MainActivity.this, iconType, 11);
+            icon.setColor(Theme.TEXT_DIM);
+            row.addView(icon, lp(dp(12), dp(12)));
+
+            label = new TextView(MainActivity.this);
+            label.setText(text);
+            label.setTextSize(10.5f);
+            label.setTextColor(Theme.TEXT_DIM);
+            label.setIncludeFontPadding(false);
+            label.setPadding(dp(6), 0, 0, 0);
+            row.addView(label);
+
+            addView(row, new FrameLayout.LayoutParams(WC, MP));
+
+            underline = new View(MainActivity.this);
+            underline.setBackgroundColor(Theme.ACCENT);
+            underline.setVisibility(View.INVISIBLE);
+            addView(underline, new FrameLayout.LayoutParams(MP, dp(2), Gravity.BOTTOM));
+
+            setOnClickListener(v -> selectToolTab(which));
+        }
+
+        void setActive(boolean active) {
+            icon.setColor(active ? Theme.ACCENT : Theme.TEXT_DIM);
+            label.setTextColor(active ? Theme.TEXT : Theme.TEXT_DIM);
+            label.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            underline.setVisibility(active ? View.VISIBLE : View.INVISIBLE);
+        }
+    }
+
+    private void selectToolTab(int which) {
+        toolTab = which;
+        if (twState == TW_COLLAPSED) {
+            twState = TW_NORMAL;
+            applyTwState();
+        } else {
+            applyToolTab();
+        }
+        if (which == TOOL_GIT) {
+            gitPanel.refresh();
+        } else {
+            showIme();
+        }
+    }
+
+    private void applyToolTab() {
+        boolean term = toolTab == TOOL_TERMINAL;
+        if (toolTabViews[0] instanceof ToolTab) ((ToolTab) toolTabViews[0]).setActive(term);
+        if (toolTabViews[1] instanceof ToolTab) ((ToolTab) toolTabViews[1]).setActive(!term);
+
+        if (termBox != null) termBox.setVisibility(term ? View.VISIBLE : View.GONE);
+        if (gitPanel != null) gitPanel.setVisibility(term ? View.GONE : View.VISIBLE);
+
+        boolean open = twState != TW_COLLAPSED;
+        if (keyRow != null) keyRow.setVisibility(term && open ? View.VISIBLE : View.GONE);
+
+        setStripActive(terminalItem, term && open);
+        setStripActive(gitItem, !term && open);
+    }
+
+    /** Git 面板要的那点上下文，全部由 Activity 提供 */
+    private final GitPanel.Host gitHost = new GitPanel.Host() {
+        @Override
+        public String[] env() {
+            return bootstrap != null ? bootstrap.envArray() : null;
+        }
+
+        @Override
+        public String gitBin() {
+            if (bootstrap == null) return null;
+            File f = new File(bootstrap.getPrefix(), "bin/git");
+            return f.exists() ? f.getAbsolutePath() : null;
+        }
+
+        @Override
+        public File projectRoot() {
+            return MainActivity.this.projectRoot();
+        }
+
+        @Override
+        public void openDiff(GitChange change) {
+            MainActivity.this.openDiff(change);
+        }
+
+        @Override
+        public void toast(String msg) {
+            MainActivity.this.toast(msg);
+        }
+
+        @Override
+        public void onBranchChanged(String branch) {
+            if (statusBranch == null) return;
+            /* 不用 ⑂ 之类的符号：Roboto 里不一定有字形，缺字会变成方块 */
+            statusBranch.setText(branch == null || branch.isEmpty() ? "" : "git " + branch);
+        }
+
+        @Override
+        public void openInTerminal(File dir) {
+            MainActivity.this.openInTerminal(dir);
+        }
+    };
 
     private View buildWelcome() {
         LinearLayout box = new LinearLayout(this);
@@ -623,6 +781,15 @@ public final class MainActivity extends Activity {
         statusLeft.setEllipsize(TextUtils.TruncateAt.START);
         bar.addView(statusLeft, lpw(0, WC, 1f));
 
+        /* 分支名：AS 的状态栏右侧也会挂一个 git 分支 */
+        statusBranch = new TextView(this);
+        statusBranch.setTextSize(9.5f);
+        statusBranch.setTypeface(Typeface.MONOSPACE);
+        statusBranch.setTextColor(Theme.TEXT_DIM);
+        statusBranch.setSingleLine(true);
+        statusBranch.setPadding(dp(6), 0, dp(6), 0);
+        bar.addView(statusBranch);
+
         statusRight = new TextView(this);
         statusRight.setText("UTF-8");
         statusRight.setTextSize(9.5f);
@@ -677,7 +844,6 @@ public final class MainActivity extends Activity {
         tabBar.setVisibility(full ? View.GONE : View.VISIBLE);
         editorArea.setVisibility(full ? View.GONE : View.VISIBLE);
         twBody.setVisibility(collapsed ? View.GONE : View.VISIBLE);
-        keyRow.setVisibility(collapsed ? View.GONE : View.VISIBLE);
 
         LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) toolWindow.getLayoutParams();
         lp.height = full ? 0 : WC;
@@ -689,7 +855,7 @@ public final class MainActivity extends Activity {
         blp.weight = full ? 1f : 0f;
         twBody.setLayoutParams(blp);
 
-        setStripActive(terminalItem, !collapsed);
+        applyToolTab();
     }
 
     // ============================================================ 抽屉
@@ -758,6 +924,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (ext != null) ext.setActivity(this);
         if (!pendingStorage || !Storage.hasAccess(this)) return;
         pendingStorage = false;
         onStorageGranted();
@@ -811,7 +978,7 @@ public final class MainActivity extends Activity {
     private void openFile(File f) {
         for (int i = 0; i < tabs.size(); i++) {
             Tab t = tabs.get(i);
-            if (f.equals(t.file)) {
+            if (!t.diff && f.equals(t.file)) {
                 selectTab(i);
                 closeDrawer();
                 return;
@@ -831,18 +998,72 @@ public final class MainActivity extends Activity {
         Tab t = new Tab();
         t.file = f;
         t.title = f.getName();
+        t.badgeName = f.getName();
         t.editor = ed;
+        t.view = ed;
         tabs.add(t);
-        tabBar.add(f.getName());
+        tabBar.add(f.getName(), f.getName());
         selectTab(tabs.size() - 1);
         closeDrawer();
+    }
+
+    /** 打开一个只读的 diff 标签页；同一个文件同一种 diff 只开一个 */
+    private void openDiff(GitChange change) {
+        File repo = GitRunner.findRepoRoot(projectRoot());
+        if (repo == null) {
+            toast("找不到 Git 仓库");
+            return;
+        }
+        String key = "diff:" + change.path + (change.staged ? ":staged" : ":work");
+        for (int i = 0; i < tabs.size(); i++) {
+            Tab t = tabs.get(i);
+            if (t.diff && key.equals(t.title)) {
+                selectTab(i);
+                return;
+            }
+        }
+
+        DiffView dv = new DiffView(this);
+        dv.setContent(change.name(), "正在读取差异…", "");
+
+        Tab t = new Tab();
+        t.diff = true;
+        t.title = key;
+        t.badgeName = change.name();
+        t.file = new File(repo, change.path);
+        t.view = dv;
+        tabs.add(t);
+        tabBar.add(change.name() + " \u00B1", change.name());
+        selectTab(tabs.size() - 1);
+        closeDrawer();
+
+        final GitChange c = change;
+        final DiffView view = dv;
+        final String gitBin = gitBin();
+        final String[] env = bootstrap != null ? bootstrap.envArray() : null;
+        if (gitBin == null) {
+            dv.setContent(change.name(), "", "用户态还没就绪，稍后再试");
+            return;
+        }
+        new Thread(() -> {
+            GitRunner runner = new GitRunner(repo, gitBin, env, "TermIDE", "termide@localhost");
+            String text = new GitRepo(runner).diff(c);
+            runOnUiThread(() -> view.setContent(c.name(),
+                    c.staged ? "暂存区 vs HEAD" : "工作区 vs 暂存区", text));
+        }, "git-diff").start();
+    }
+
+    private String gitBin() {
+        if (bootstrap == null) return null;
+        File f = new File(bootstrap.getPrefix(), "bin/git");
+        return f.exists() ? f.getAbsolutePath() : null;
     }
 
     private void selectTab(int i) {
         current = i;
         editorArea.removeAllViews();
 
-        View v = i < 0 ? welcome : tabs.get(i).editor;
+        View v = i < 0 ? welcome : tabs.get(i).view;
         if (v.getParent() instanceof ViewGroup) {
             ((ViewGroup) v.getParent()).removeView(v);
         }
@@ -860,16 +1081,20 @@ public final class MainActivity extends Activity {
         }
 
         Tab t = tabs.get(i);
-        t.editor.focus();
-        t.editor.reportCursor();
         statusLeft.setText(relPath(t.file));
-        statusRight.setText(cursorText(t));
+        if (t.editor != null) {
+            t.editor.focus();
+            t.editor.reportCursor();
+            statusRight.setText(cursorText(t));
+        } else {
+            statusRight.setText("Diff");
+        }
     }
 
     private void closeTab(int i) {
         if (i < 0 || i >= tabs.size()) return;
         Tab t = tabs.get(i);
-        if (t.editor.isDirty()) {
+        if (t.editor != null && t.editor.isDirty()) {
             new AlertDialog.Builder(this)
                     .setTitle("还没保存")
                     .setMessage(t.title + " 有未保存的修改")
@@ -907,7 +1132,7 @@ public final class MainActivity extends Activity {
             if (i < current) current--;
             Tab t = tabs.get(current);
             statusLeft.setText(relPath(t.file));
-            statusRight.setText(cursorText(t));
+            statusRight.setText(t.editor != null ? cursorText(t) : "Diff");
         }
     }
 
@@ -924,8 +1149,50 @@ public final class MainActivity extends Activity {
     }
 
     private String cursorText(Tab t) {
+        String name = t.file == null ? "" : t.file.getName();
         return "Ln " + t.line + ", Col " + t.col
-                + "    UTF-8    " + langName(SyntaxHighlighter.detect(t.file.getName()));
+                + "    UTF-8    " + langName(SyntaxHighlighter.detect(name));
+    }
+
+    // ============================================================ 扩展
+
+    /**
+     * 扩展在 onCreate 就加载：加载只是扫目录 + DexClassLoader，几十毫秒，
+     * 换来的是 ⋯ 菜单第一次打开就有扩展命令，不用等。
+     */
+    private void initExtensions() {
+        ext = ExtensionManager.get(this);
+        ext.setActivity(this);
+        ext.setBridge(new ExtensionManager.Bridge() {
+            @Override
+            public File projectRoot() {
+                return MainActivity.this.projectRoot();
+            }
+
+            @Override
+            public File currentFile() {
+                Tab t = currentTab();
+                return t == null ? null : t.file;
+            }
+
+            @Override
+            public String editorText() {
+                Tab t = currentTab();
+                return t == null || t.editor == null ? "" : t.editor.getText();
+            }
+
+            @Override
+            public void insertText(String text) {
+                Tab t = currentTab();
+                if (t != null && t.editor != null) t.editor.insert(text);
+            }
+
+            @Override
+            public void toast(String msg) {
+                MainActivity.this.toast(msg);
+            }
+        });
+        ext.ensureInit();
     }
 
     // ============================================================ 启动
@@ -956,6 +1223,7 @@ public final class MainActivity extends Activity {
                 File proj = projectRoot();
                 if (proj != null) projectTitle.setText(proj.getName());
                 startSession();
+                if (toolTab == TOOL_GIT) gitPanel.refresh();
             });
         }, "bootstrap").start();
     }
@@ -1096,22 +1364,30 @@ public final class MainActivity extends Activity {
 
     private void saveCurrent() {
         Tab t = currentTab();
-        if (t == null) {
+        if (t == null || t.editor == null) {
             toast("当前没有打开的文件");
             return;
         }
         try {
             t.editor.save();
             toast("已保存 " + t.title);
+            refreshGitIfVisible();
         } catch (Exception e) {
             toast("保存失败：" + e.getMessage());
+        }
+    }
+
+    /** 保存后工作区变了，Git 面板开着就顺手刷一下 */
+    private void refreshGitIfVisible() {
+        if (gitPanel != null && toolTab == TOOL_GIT && twState != TW_COLLAPSED) {
+            gitPanel.refresh();
         }
     }
 
     private void saveAll() {
         int n = 0;
         for (Tab t : tabs) {
-            if (t.editor.isDirty()) {
+            if (t.editor != null && t.editor.isDirty()) {
                 try {
                     t.editor.save();
                     n++;
@@ -1121,6 +1397,7 @@ public final class MainActivity extends Activity {
             }
         }
         toast(n == 0 ? "没有需要保存的文件" : "已保存 " + n + " 个文件");
+        if (n > 0) refreshGitIfVisible();
     }
 
     // ============================================================ 输入
@@ -1245,50 +1522,49 @@ public final class MainActivity extends Activity {
     // ============================================================ 菜单
 
     private void showMenu() {
-        String[] items = {"设备存储 / 存储权限", "新建文件", "保存", "全部保存", "清屏终端",
-                "发送 Ctrl-C", "终端字号 +", "终端字号 -", "重启会话", "退出"};
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+
+        addMenu(labels, actions, "设备存储 / 存储权限", this::requestStorageAccess);
+        addMenu(labels, actions, "新建文件", () -> {
+            File home = bootstrap != null ? bootstrap.getHome() : new File(getFilesDir(), "home");
+            Tab t = currentTab();
+            File dir = t != null && t.file != null ? t.file.getParentFile() : home;
+            showNewDialog(dir != null ? dir : home);
+        });
+        addMenu(labels, actions, "保存", this::saveCurrent);
+        addMenu(labels, actions, "全部保存", this::saveAll);
+        addMenu(labels, actions, "Git 面板", () -> selectToolTab(TOOL_GIT));
+        addMenu(labels, actions, "扩展管理", this::openExtensions);
+        addMenu(labels, actions, "清屏终端", () -> sessionWrite("\u001b[H\u001b[2J"));
+        addMenu(labels, actions, "发送 Ctrl-C", () -> sessionWrite("\u0003"));
+        addMenu(labels, actions, "终端字号 +", () -> zoom(+1));
+        addMenu(labels, actions, "终端字号 -", () -> zoom(-1));
+        addMenu(labels, actions, "重启会话", this::restart);
+        addMenu(labels, actions, "退出", this::finish);
+
+        /* 扩展注册的命令排在最后，前缀一个小点区分开 */
+        if (ext != null) {
+            for (final ExtensionManager.MenuItem m : ext.menuItems()) {
+                labels.add("\u00B7 " + m.title);
+                actions.add(m.action);
+            }
+        }
 
         new AlertDialog.Builder(this)
-                .setItems(items, (d, w) -> {
-                    switch (w) {
-                        case 0:
-                            requestStorageAccess();
-                            break;
-                        case 1: {
-                            File home = bootstrap != null
-                                    ? bootstrap.getHome() : new File(getFilesDir(), "home");
-                            Tab t = currentTab();
-                            File dir = t != null && t.file != null ? t.file.getParentFile() : home;
-                            showNewDialog(dir != null ? dir : home);
-                            break;
-                        }
-                        case 2:
-                            saveCurrent();
-                            break;
-                        case 3:
-                            saveAll();
-                            break;
-                        case 4:
-                            sessionWrite("\u001b[H\u001b[2J");
-                            break;
-                        case 5:
-                            sessionWrite("\u0003");
-                            break;
-                        case 6:
-                            zoom(+1);
-                            break;
-                        case 7:
-                            zoom(-1);
-                            break;
-                        case 8:
-                            restart();
-                            break;
-                        default:
-                            finish();
-                            break;
-                    }
-                })
+                .setItems(labels.toArray(new String[0]), (d, w) -> actions.get(w).run())
                 .show();
+    }
+
+    private static void addMenu(List<String> labels, List<Runnable> actions,
+                                String label, Runnable action) {
+        labels.add(label);
+        actions.add(action);
+    }
+
+    private void openExtensions() {
+        startActivity(new android.content.Intent(this,
+                com.termide.ui.ExtensionsActivity.class));
     }
 
     private void sessionWrite(String s) {

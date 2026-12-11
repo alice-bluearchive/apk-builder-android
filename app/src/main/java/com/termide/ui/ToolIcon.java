@@ -26,6 +26,11 @@ public final class ToolIcon extends View {
     public static final int CLOSE = 7;
     public static final int CHEVRON = 8;
     public static final int EXPAND = 9;
+    public static final int BRANCH = 10;
+    public static final int CHECK = 11;
+    public static final int REFRESH = 12;
+    public static final int PLUS = 13;
+    public static final int BACK = 14;
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -162,6 +167,67 @@ public final class ToolIcon extends View {
                 path.moveTo(15f, 4f); path.lineTo(20f, 4f);  path.lineTo(20f, 9f);
                 path.moveTo(20f, 15f); path.lineTo(20f, 20f); path.lineTo(15f, 20f);
                 path.moveTo(9f, 20f); path.lineTo(4f, 20f);  path.lineTo(4f, 15f);
+                canvas.drawPath(path, p);
+                break;
+
+            case BRANCH:
+                /* git 分支：竖干两个节点，右边一条曲线汇进来 */
+                stroke(1.7f);
+                line(canvas, 7f, 8.9f, 7f, 15.1f);
+                path.reset();
+                path.moveTo(17f, 9.9f);
+                path.cubicTo(17f, 14.4f, 12.8f, 14.0f, 9.5f, 14.0f);
+                canvas.drawPath(path, p);
+                fill();
+                circle(canvas, 7f, 6.5f, 2.3f);
+                circle(canvas, 7f, 17.5f, 2.3f);
+                circle(canvas, 17f, 7.5f, 2.3f);
+                break;
+
+            case CHECK:
+                stroke(2.1f);
+                path.reset();
+                path.moveTo(5.6f, 12.6f);
+                path.lineTo(10.0f, 17.0f);
+                path.lineTo(18.6f, 7.4f);
+                canvas.drawPath(path, p);
+                break;
+
+            case REFRESH: {
+                stroke(1.9f);
+                float cx = 12f, cy = 12f, r = 7f;
+                rect.set(cx - r, cy - r, cx + r, cy + r);
+                canvas.drawArc(rect, -55f, 295f, false, p);
+                /* 在圆弧末端（240°）补一个箭头 */
+                double a = Math.toRadians(240);
+                float px = cx + r * (float) Math.cos(a);
+                float py = cy + r * (float) Math.sin(a);
+                float tx = -(float) Math.sin(a);
+                float ty = (float) Math.cos(a);
+                float nx = (float) Math.cos(a);
+                float ny = (float) Math.sin(a);
+                fill();
+                path.reset();
+                path.moveTo(px + tx * 2.4f, py + ty * 2.4f);
+                path.lineTo(px + nx * 2.3f - tx * 0.8f, py + ny * 2.3f - ty * 0.8f);
+                path.lineTo(px - nx * 2.3f - tx * 0.8f, py - ny * 2.3f - ty * 0.8f);
+                path.close();
+                canvas.drawPath(path, p);
+                break;
+            }
+
+            case PLUS:
+                stroke(2f);
+                line(canvas, 12f, 5.4f, 12f, 18.6f);
+                line(canvas, 5.4f, 12f, 18.6f, 12f);
+                break;
+
+            case BACK:
+                stroke(2f);
+                path.reset();
+                path.moveTo(14.4f, 5.6f);
+                path.lineTo(8.2f, 12f);
+                path.lineTo(14.4f, 18.4f);
                 canvas.drawPath(path, p);
                 break;
 

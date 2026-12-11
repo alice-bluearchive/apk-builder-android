@@ -42,6 +42,25 @@ public final class Theme {
     public static final int WARN = 0xFFE1A24C;
     public static final int ERR = 0xFFDB5C5C;
 
+    /* ---------------- Git ---------------- */
+
+    /** 修改 */
+    public static final int GIT_MOD = 0xFF4C9AEA;
+    /** 新增 / 未跟踪 */
+    public static final int GIT_ADD = 0xFF5FB865;
+    public static final int GIT_DEL = 0xFFDB5C5C;
+    public static final int GIT_UNTRACKED = 0xFF9DA0A8;
+    public static final int GIT_CONFLICT = 0xFFE1A24C;
+    public static final int GIT_RENAME = 0xFFB180D7;
+
+    /* diff 视图 */
+    public static final int DIFF_ADD_BG = 0xFF21361F;
+    public static final int DIFF_ADD_FG = 0xFF9DD68A;
+    public static final int DIFF_DEL_BG = 0xFF3A2124;
+    public static final int DIFF_DEL_FG = 0xFFE28A8A;
+    public static final int DIFF_HUNK_BG = 0xFF1E2A44;
+    public static final int DIFF_HUNK_FG = 0xFF7FA6E8;
+
     /* ---------------- 编辑器 ---------------- */
 
     public static final int ED_BG = 0xFF1E1F22;

@@ -45,6 +45,13 @@
         android:theme="@style/Theme.TermIde">
 
         <activity
+            android:name=".ui.ExtensionsActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|fontScale"
+            android:exported="false"
+            android:label="Extensions"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|fontScale"
             android:exported="true"
