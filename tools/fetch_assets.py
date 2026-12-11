@@ -522,6 +522,19 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    buildFeatures {
+        dataBinding = true
+    }
+
+    // 开着 minify 跑一遍，才能把 r8 也解析下来；否则离线仓库里没有 r8，
+    // 用户在 App 里打 release 包就卡在 "Could not find com.android.tools:r8"
+    buildTypes {
+        getByName("debug") {
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
 }
 """
 
@@ -530,7 +543,18 @@ android {
 # 那是打包阶段的事，跟「离线仓库里有没有这些 jar」无关。
 M2SEED_DEPS_APP = M2SEED_APP + """
 dependencies {
+    // 版本跟之前那份离线仓库对齐：手机上常见的这几坨都得能在离线状态下解析，
+    // 少一个，用户在 App 里写个带 Material / 图片加载的工程就会卡在依赖解析上。
     implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.constraintlayout:constraintlayout:2.2.0")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("androidx.cardview:cardview:1.0.0")
+    implementation("androidx.viewpager2:viewpager2:1.1.0-beta02")
+    implementation("androidx.media3:media3-exoplayer:1.10.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.10.1")
+    implementation("com.google.code.gson:gson:2.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }
 
 tasks.register("seedDeps") {
@@ -551,6 +575,15 @@ M2SEED_PROPS = """android.useAndroidX=true
 org.gradle.jvmargs=-Xmx2g
 """
 
+M2SEED_LAYOUT = """<?xml version="1.0" encoding="utf-8"?>
+<layout xmlns:android="http://schemas.android.com/apk/res/android">
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="seed" />
+</layout>
+"""
+
 
 def _write_seed(dst, app_gradle):
     os.makedirs(os.path.join(dst, "app", "src", "main"), exist_ok=True)
@@ -560,6 +593,8 @@ def _write_seed(dst, app_gradle):
         "gradle.properties": M2SEED_PROPS,
         "app/build.gradle.kts": app_gradle,
         "app/src/main/AndroidManifest.xml": M2SEED_MANIFEST,
+        # dataBinding 得有个 layout 才会真的去拉 databinding-* 那几坨
+        "app/src/main/res/layout/activity_main.xml": M2SEED_LAYOUT,
     }
     for rel, text in files.items():
         path = os.path.join(dst, rel)
@@ -617,8 +652,15 @@ def build_m2():
         raise SystemExit("Gradle 缓存里没有 modules-2/files-2.1")
 
     repo = {}
+    skipped = 0
     for group in sorted(os.listdir(src)):
         for artifact in sorted(os.listdir(os.path.join(src, group))):
+            if group == "com.android.tools.build" and artifact == "aapt2":
+                # aapt2 是按宿主平台发的（windows/linux jar），Android 上跑不起来；
+                # App 里用 android.aapt2FromMavenOverride 指到 nativeLibraryDir，
+                # 根本不会去解析这个 artifact，带进离线仓库纯属浪费
+                skipped += 1
+                continue
             for version in sorted(os.listdir(os.path.join(src, group, artifact))):
                 vdir = os.path.join(src, group, artifact, version)
                 for h in sorted(os.listdir(vdir)):
@@ -630,6 +672,8 @@ def build_m2():
                         with open(os.path.join(hdir, fname), "rb") as f:
                             repo[arc] = f.read()
     log("  缓存里取出 %d 个文件（%.1f MB）" % (len(repo), sum(len(v) for v in repo.values()) / 1048576))
+    if skipped:
+        log("  跳过 aapt2 的 %d 个平台包（App 里用 aapt2FromMavenOverride）" % skipped)
 
     # 跟 Bootstrap.M2_SENTINELS 对齐：com/android/* 进 part1，androidx/* 进 m2，
     # 其余（org/io/net/jakarta/javax/…）进 part2。三卷目录互不重叠。
