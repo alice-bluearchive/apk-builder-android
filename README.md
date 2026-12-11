@@ -1,9 +1,20 @@
-# TermIDE
+# APK Builder Studio
 
-一个把 Linux 用户态、JDK、Android SDK 和 Gradle 装进 APK 的安卓终端。
+一个把 Linux 用户态、JDK、Android SDK 和 Gradle 装进 APK 的安卓 IDE。
+装完就能在手机上改代码、跑 `gradle assembleDebug`、出 APK —— **全程不需要联网**。
 
-**当前阶段（v1.1）：Android Studio 风格界面 + 设备存储工作区 —— 工程可以放在 /sdcard/TermIDE，
-文件管理器和数据线都能看到；终端里能跑 gradle 离线出包。**
+> 原名 TermIDE，v1.3 起包名改为 `com.apkbuilder.studio`、应用名改为 **APK Builder Studio**。
+> 代码目录、仓库名还留着 TermIde 的叫法，指的都是同一个东西。
+
+**当前版本 v1.5**：Android Studio 风格界面（New UI 配色）、设备存储工作区、Git 工具窗口、
+扩展系统；离线 Gradle 构建链路在真机上跑通（AGP 8.7.2 / Gradle 8.11.1 / JDK 17 / SDK 35）。
+
+## 下载
+
+到 [Releases](https://github.com/alice-bluearchive/apk-builder-studio/releases) 下 `apk-builder-studio-<版本>-debug.apk`，
+装到 Android 7.0（API 24）以上的 arm64 设备。首次启动会解压约 350 MB 工具链，之后秒开。
+
+如果自己构建：`./gradlew assembleDebug`，需要 JDK 17+ 和 Android SDK（`local.properties` 里写 `sdk.dir`）。
 
 ## 界面
 
