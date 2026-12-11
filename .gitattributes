@@ -10,6 +10,9 @@
 *.xml   text eol=lf
 *.md    text eol=lf
 *.properties text eol=lf
+*.py    text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
 gradlew text eol=lf
 *.bat   text eol=crlf
 

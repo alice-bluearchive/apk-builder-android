@@ -1,0 +1,27 @@
+{
+  "prefix": "usr",
+  "exec": {
+    "bin/bash": "libbash.so",
+    "bin/clear": "libclear.so",
+    "bin/find": "libfind.so",
+    "bin/git": "libgit.so",
+    "bin/grep": "libgrep.so",
+    "bin/gzip": "libgzip.so",
+    "bin/sed": "libsed.so",
+    "bin/sh": "libbash.so",
+    "bin/tar": "libtar.so",
+    "bin/which": "libwhich.so",
+    "bin/xargs": "libxargs.so",
+    "lib/libacl.so": "libacl.so",
+    "lib/libandroid-glob.so": "libandroid-glob.so",
+    "lib/libandroid-selinux.so": "libandroid-selinux.so",
+    "lib/libandroid-support.so": "libandroid-support.so",
+    "lib/libcrypto.so.3": "libcrypto_so_3.so",
+    "lib/libiconv.so": "libiconv.so",
+    "lib/libncursesw.so.6": "libncursesw_so_6.so",
+    "lib/libpcre2-8.so": "libpcre2-8.so",
+    "lib/libreadline.so.8": "libreadline_so_8.so",
+    "lib/libz.so.1": "libz_so_1.so",
+    "bin/gunzip": "libgzip.so"
+  }
+}
