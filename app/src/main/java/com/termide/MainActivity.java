@@ -130,6 +130,8 @@ public final class MainActivity extends Activity {
     private Button altBtn;
     private long lastBack;
     private boolean drawerOpen;
+    /** 刚从系统设置页回来，等 onResume 里复查存储权限 */
+    private boolean pendingStorage;
     private boolean selecting;
 
     private final TabBar.Listener tabListener = new TabBar.Listener() {
@@ -267,6 +269,16 @@ public final class MainActivity extends Activity {
             @Override
             public void onRequestNew(File dir) {
                 showNewDialog(dir);
+            }
+
+            @Override
+            public void onOpenInTerminal(File dir) {
+                openInTerminal(dir);
+            }
+
+            @Override
+            public void onRequestStorage() {
+                requestStorageAccess();
             }
         });
 
@@ -558,6 +570,14 @@ public final class MainActivity extends Activity {
         box.addView(btns, blp);
 
         btns.addView(welcomeBtn("打开 Project", v -> openDrawer()));
+        btns.addView(welcomeBtn("设备存储", v -> {
+            if (!Storage.hasAccess(this)) {
+                requestStorageAccess();
+                return;
+            }
+            openDrawer();
+            tree.setRoot(bootstrap != null ? bootstrap.getWorkspace() : Storage.workspace());
+        }));
         btns.addView(welcomeBtn("新建文件", v -> {
             File home = bootstrap != null ? bootstrap.getHome() : new File(getFilesDir(), "home");
             showNewDialog(home);
@@ -680,12 +700,12 @@ public final class MainActivity extends Activity {
         hideIme();
 
         File home = bootstrap != null ? bootstrap.getHome() : new File(getFilesDir(), "home");
-        if (tree.getRoot() == null
-                || !home.getAbsolutePath().equals(tree.getRoot().getAbsolutePath())) {
-            tree.setRoot(home);
-        } else {
-            tree.refresh();
-        }
+        File ws = bootstrap != null ? bootstrap.getWorkspace() : Storage.workspace();
+        tree.setRoots(home, Storage.externalRoot(), ws);
+        /* 根目录由用户选择，不要每次打开抽屉都强行切回 ~ */
+        if (tree.getRoot() == null) tree.setRoot(home);
+        else tree.refresh();
+
         Tab t = currentTab();
         if (t != null) tree.reveal(t.file);
 
@@ -706,6 +726,84 @@ public final class MainActivity extends Activity {
         scrim.animate().alpha(0f).setDuration(180)
                 .withEndAction(() -> scrim.setVisibility(View.GONE)).start();
         setStripActive(projectItem, false);
+    }
+
+    // ============================================================ 存储权限
+
+    /** 引导用户去系统设置开「所有文件访问权限」；已经开了就直接切到工作区 */
+    private void requestStorageAccess() {
+        File home = bootstrap != null ? bootstrap.getHome() : new File(getFilesDir(), "home");
+        File ws = bootstrap != null ? bootstrap.getWorkspace() : Storage.workspace();
+        if (Storage.hasAccess(this)) {
+            try {
+                if (bootstrap != null) bootstrap.ensureWorkspace();
+            } catch (Exception ignored) {
+            }
+            tree.setRoots(home, Storage.externalRoot(), ws);
+            tree.setRoot(ws);
+            if (!drawerOpen) openDrawer();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("需要「所有文件访问权限」")
+                .setMessage(Storage.deniedHint())
+                .setPositiveButton("去授权", (d, w) -> {
+                    pendingStorage = true;
+                    Storage.request(this);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!pendingStorage || !Storage.hasAccess(this)) return;
+        pendingStorage = false;
+        onStorageGranted();
+    }
+
+    @Override
+    public void onActivityResult(int req, int res, android.content.Intent data) {
+        super.onActivityResult(req, res, data);
+        /* 正常路径是 onResume 先到；部分 ROM 从设置页返回不触发 onResume，这里兜底 */
+        if (req == Storage.REQ_MANAGE && pendingStorage && Storage.hasAccess(this)) {
+            pendingStorage = false;
+            onStorageGranted();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(req, perms, res);
+        if (req == Storage.REQ_LEGACY && Storage.hasAccess(this)) onStorageGranted();
+    }
+
+    /** 授权成功：建工作区、示例工程复制过去、~/sdcard 软链，然后把树切到工作区 */
+    private void onStorageGranted() {
+        try {
+            if (bootstrap != null) bootstrap.ensureWorkspace();
+        } catch (Exception e) {
+            toast("建工作区失败：" + e.getMessage());
+        }
+        File home = bootstrap != null ? bootstrap.getHome() : new File(getFilesDir(), "home");
+        File ws = bootstrap != null ? bootstrap.getWorkspace() : Storage.workspace();
+        tree.setRoots(home, Storage.externalRoot(), ws);
+        tree.setRoot(ws);
+        if (!drawerOpen) openDrawer();
+        toast("/sdcard/TermIDE 已可用");
+    }
+
+    private void openInTerminal(File dir) {
+        if (dir == null) return;
+        if (session == null) {
+            toast("终端还没起来，稍等一下");
+            return;
+        }
+        if (twState == TW_COLLAPSED) setTwState(TW_NORMAL);
+        closeDrawer();
+        session.write("cd " + shellQuote(dir.getAbsolutePath()) + "\n");
+        showIme();
     }
 
     // ============================================================ 标签
@@ -911,8 +1009,19 @@ public final class MainActivity extends Activity {
         if (twState == TW_COLLAPSED) setTwState(TW_NORMAL);
 
         statusLeft.setText("构建 " + dir.getName() + " …");
-        String cmd = "cd " + shellQuote(dir.getAbsolutePath()) + " && gradle assembleDebug\n";
-        session.write(cmd);
+        String cmd = "cd " + shellQuote(dir.getAbsolutePath()) + " && gradle assembleDebug";
+        /*
+         * 工程放在 /sdcard 上时，Gradle 的工程缓存（.gradle/）也会落在 FUSE 上。
+         * FUSE 的 fcntl 锁语义和 ext4 不完全一样，历史上有人撞到 "Could not lock"；
+         * 把工程缓存指到私有目录能绕开，构建产物仍在工程的 build/ 下。
+         */
+        String ext = Storage.externalRoot().getAbsolutePath();
+        if (dir.getAbsolutePath().startsWith(ext + "/")) {
+            File cache = new File(bootstrap != null ? bootstrap.getHome() : getFilesDir(),
+                    ".gradle/projects/" + dir.getName());
+            cmd += " --project-cache-dir " + shellQuote(cache.getAbsolutePath());
+        }
+        session.write(cmd + "\n");
         showIme();
     }
 
@@ -1136,37 +1245,42 @@ public final class MainActivity extends Activity {
     // ============================================================ 菜单
 
     private void showMenu() {
-        String[] items = {"新建文件", "保存", "全部保存", "清屏终端", "发送 Ctrl-C",
-                "终端字号 +", "终端字号 -", "重启会话", "退出"};
+        String[] items = {"设备存储 / 存储权限", "新建文件", "保存", "全部保存", "清屏终端",
+                "发送 Ctrl-C", "终端字号 +", "终端字号 -", "重启会话", "退出"};
 
         new AlertDialog.Builder(this)
                 .setItems(items, (d, w) -> {
                     switch (w) {
-                        case 0: {
+                        case 0:
+                            requestStorageAccess();
+                            break;
+                        case 1: {
                             File home = bootstrap != null
                                     ? bootstrap.getHome() : new File(getFilesDir(), "home");
-                            showNewDialog(home);
+                            Tab t = currentTab();
+                            File dir = t != null && t.file != null ? t.file.getParentFile() : home;
+                            showNewDialog(dir != null ? dir : home);
                             break;
                         }
-                        case 1:
+                        case 2:
                             saveCurrent();
                             break;
-                        case 2:
+                        case 3:
                             saveAll();
                             break;
-                        case 3:
+                        case 4:
                             sessionWrite("\u001b[H\u001b[2J");
                             break;
-                        case 4:
+                        case 5:
                             sessionWrite("\u0003");
                             break;
-                        case 5:
+                        case 6:
                             zoom(+1);
                             break;
-                        case 6:
+                        case 7:
                             zoom(-1);
                             break;
-                        case 7:
+                        case 8:
                             restart();
                             break;
                         default:

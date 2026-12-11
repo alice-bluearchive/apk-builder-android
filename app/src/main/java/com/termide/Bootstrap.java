@@ -1,6 +1,7 @@
 package com.termide;
 
 import android.content.Context;
+import android.system.ErrnoException;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -65,6 +66,7 @@ public final class Bootstrap {
     private final File home;       // files/home
     private final File gradleUser; // files/home/.gradle
     private final File tmp;        // files/tmp
+    private final File workspace;  // /sdcard/TermIDE（没有存储权限时不可写）
     private final File nativeDir;
 
     private final LinkedHashMap<String, String> env = new LinkedHashMap<>();
@@ -80,6 +82,7 @@ public final class Bootstrap {
         this.home = new File(files, "home");
         this.gradleUser = new File(home, ".gradle");
         this.tmp = new File(files, "tmp");
+        this.workspace = Storage.workspace();
         this.nativeDir = new File(ctx.getApplicationInfo().nativeLibraryDir);
     }
 
@@ -121,6 +124,11 @@ public final class Bootstrap {
         return new File(sdk, "build-tools/34.0.0/aapt2");
     }
 
+    /** /sdcard/TermIDE；没有存储权限时这个目录不可读写 */
+    public File getWorkspace() {
+        return workspace;
+    }
+
     /** 成功返回 null，失败返回可读原因 */
     public String run(Progress p) {
         try {
@@ -133,6 +141,7 @@ public final class Bootstrap {
             stepLinks(p);
             stepGradleConfig(p);
             stepSample(p);
+            stepExternal(p);
             stepEnv();
             stepBashrc();
             p.line("");
@@ -510,6 +519,52 @@ public final class Bootstrap {
         p.line("› 示例工程已就位：~/hello（cd ~/hello && gradle assembleDebug）");
     }
 
+    /**
+     * 设备存储工作区。
+     *
+     * HOME 仍然留在私有目录：JDK、Gradle 缓存、pty 都依赖它，搬出去会踩 noexec 和文件锁。
+     * 但工程文件要能在文件管理器 / 数据线里看到，所以在 /sdcard/TermIDE 建一个工作区，
+     * 并在 ~ 下放两条软链：~/sdcard → 设备存储根，~/workspace → 工作区。
+     * 终端里 `cd ~/sdcard` 就能进，bash 是 fork 出来的，继承同样的访问权。
+     */
+    private void stepExternal(Progress p) {
+        if (!Storage.hasAccess(ctx)) {
+            p.line("\u001b[38;5;244m· 未授予存储权限，/sdcard 暂不可用（Project 面板里可开启）\u001b[0m");
+            return;
+        }
+        try {
+            boolean fresh = !new File(workspace, "hello").isDirectory();
+            ensureWorkspace();
+            if (fresh) {
+                p.line("› 设备存储工作区：/sdcard/TermIDE（终端里 ~/sdcard 直达）");
+            }
+        } catch (Exception e) {
+            p.line("\u001b[38;5;214m!\u001b[0m 工作区初始化失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 建工作区、把示例工程复制一份过去、在 ~ 下建软链。
+     * 授权完成后可以随时再调一次，不用重启 App。
+     */
+    public void ensureWorkspace() throws IOException {
+        if (!Storage.hasAccess(ctx)) throw new IOException("还没有存储权限");
+        if (!workspace.isDirectory() && !workspace.mkdirs() && !workspace.isDirectory()) {
+            throw new IOException("无法创建 " + workspace);
+        }
+        File sample = new File(home, "hello");
+        File copy = new File(workspace, "hello");
+        if (sample.isDirectory() && !new File(copy, "app/src/main/AndroidManifest.xml").isFile()) {
+            Fs.copyTree(sample, copy);
+        }
+        try {
+            Fs.forceLink(new File(home, "sdcard"), Storage.externalRoot());
+            Fs.forceLink(new File(home, "workspace"), workspace);
+        } catch (ErrnoException e) {
+            throw new IOException("建软链失败：" + e.getMessage());
+        }
+    }
+
     private void requireSpace(int mb, String what) throws IOException {
         long free = files.getUsableSpace();
         if (free > 0 && free < (long) mb * 1024 * 1024) {
@@ -680,6 +735,8 @@ public final class Bootstrap {
                 + " -Dfile.encoding=UTF-8");
         env.put("TERM", "xterm-256color");
         env.put("COLORTERM", "truecolor");
+        env.put("EXTERNAL_STORAGE", Storage.externalRoot().getAbsolutePath());
+        env.put("TERMIDE_WORKSPACE", workspace.getAbsolutePath());
         env.put("TERMINFO_DIRS", sp + "/share/terminfo");
         env.put("SSL_CERT_FILE", sp + "/etc/cert.pem");
         env.put("CURL_CA_BUNDLE", sp + "/etc/cert.pem");

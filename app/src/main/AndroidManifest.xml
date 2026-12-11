@@ -12,6 +12,21 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
     <!--
+        外部存储：工程文件要能在文件管理器 / 数据线里看到，就必须落在 /sdcard。
+        Android 11 起分区存储，普通权限只能碰自己的 Android/data，连 listFiles()
+        都返回 null；MANAGE_EXTERNAL_STORAGE 才是 Termux 那种「把 /sdcard 当普通目录」
+        的效果，终端里 fork 出去的 bash / gradle 也能直接读写。
+        旧版本走 READ/WRITE_EXTERNAL_STORAGE（targetSdk 29+ 已无效，所以限 maxSdkVersion）。
+    -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+
+    <!--
         allowNativeHeapPointerTagging=false：
         Android 11 起，targetSdk >= 30 的 64 位进程会给 malloc 出来的指针最高字节打 tag，
         free() 时发现 tag 被截断就 abort（"Pointer tag for 0x... was truncated"）。
@@ -26,6 +41,7 @@
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:largeHeap="true"
+        android:requestLegacyExternalStorage="true"
         android:theme="@style/Theme.TermIde">
 
         <activity

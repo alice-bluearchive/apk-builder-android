@@ -76,6 +76,29 @@ public final class Fs {
         }
     }
 
+    /** 递归复制目录（不保留权限/时间戳，够用来把示例工程铺到 /sdcard） */
+    public static void copyTree(File from, File to) throws IOException {
+        if (from.isDirectory()) {
+            if (!to.isDirectory() && !to.mkdirs() && !to.isDirectory()) {
+                throw new IOException("无法创建目录 " + to);
+            }
+            File[] kids = from.listFiles();
+            if (kids == null) return;
+            for (File k : kids) copyTree(k, new File(to, k.getName()));
+            return;
+        }
+        File parent = to.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+            throw new IOException("无法创建目录 " + parent);
+        }
+        try (InputStream in = new java.io.FileInputStream(from);
+             OutputStream out = new FileOutputStream(to)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+    }
+
     /**
      * 解压 zip 流到目录，返回条目数。
      * 用流式解压而不是 ZipFile：APK 里的 assets 本身就在 zip 里，没法随机访问。
