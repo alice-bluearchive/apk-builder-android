@@ -12,7 +12,7 @@
 | 终端渲染 | `TerminalEmulator`（自写 VT100/xterm 解析）+ `TerminalView`（Canvas 等宽绘制、256 色、真彩、CJK 双宽、光标闪烁、拖动回看历史） |
 | 用户态 | `termux.zip`（terminfo + CA 证书）+ jniLibs 里的 `libbash.so` 等 22 个命令，`$PREFIX/bin/*` 全部是指向 `nativeLibraryDir` 的软链 |
 | JDK 17 | `jdk.zip` → `files/jre`；`java` / `javac` 由 `cpp/java_shim.c` 启动（dlopen `libjvm.so` + `JNI_CreateJavaVM`，绕开 libjli 的 `/proc/self/exe` 推理） |
-| Android SDK | `sdk.zip` → `files/sdk`（`platforms/android-35` + build-tools 骨架）；`aapt2` / `zipalign` 同样以软链指回 `nativeLibraryDir` |
+| Android SDK | `sdk.zip` → `files/sdk`（`platforms/android-35` + build-tools 骨架）；`aapt2` / `zipalign` 以软链指回 `nativeLibraryDir`，`aapt` / `aidl` / `dexdump` / `split-select` 指向 `libtoolstub.so`（只为过 AGP 的存在性检查） |
 | Gradle 8.11.1 | `gradle.part{1,2}.zip` → `files/gradle/gradle-8.11.1`；`gradle` 也是同一个 shim，按 argv[0] 分流成 `exec bash $GRADLE_HOME/bin/gradle` |
 | 离线 AGP | `m2agp.part{1,2}.zip` + `m2.zip` → `files/m2`（AGP 8.7.2、工具链 31.7.2、r8 8.13.17、androidx）；`$GRADLE_USER_HOME/init.d` 自动挂载 |
 
@@ -39,8 +39,8 @@
    构建直接跑在 launcher JVM 里。
 5. **`android.aapt2FromMavenOverride`**：AGP 默认从 Maven 拉 aapt2 的 linux-x86_64 包，
    指到 `files/sdk/build-tools/34.0.0/aapt2`（软链到 `libaapt2.so`）后完全跳过解析。
-6. **dexing 不需要 `d8` 可执行**：AGP 8 用进程内的 r8 Java API，build-tools 里的
-   `d8` / `aidl` / `aapt` 占位文件只要不挡路就行。
+6. **dexing 不需要 `d8` 可执行**：AGP 8 用进程内的 r8 Java API，签名也是进程内的
+   apksig，`d8` / `dx` 一个都不跑。
 7. **`INTERNET` 权限是必需的**：不是为了联网。Android 上 App 没有该权限时
    `NetworkInterface.getNetworkInterfaces()` 返回空列表，Gradle 的 `InetAddressFactory`
    就挑不出「wildcard 绑定地址」，直接抛
@@ -48,6 +48,14 @@
    `FileAccessTimeJournal` → `GlobalCacheLocations` → `FileWatchingFilter` →
    `VirtualFileSystem` 一整串服务全部创建失败 —— 看起来像 Gradle 坏了，其实是权限。
    同时 `org.gradle.vfs.watch=false` 关掉 VFS 监视，少建一层服务。
+8. **build-tools 的每个工具都得「文件存在」**：`BuildToolInfo.isValid()` 会把该版本
+   应当存在的工具逐个 `File.exists()` 一遍，缺一个就
+   `Build-tool 34.0.0 is missing AAPT at ...`，在算任务依赖阶段整条构建就挂了 ——
+   哪怕那个工具根本不会被调用。34.0.0 在 Linux 上要求
+   `aapt aapt2 aidl zipalign dexdump split-select` + `core-lambda-stubs.jar`。
+   `sdk.zip` 是从 Windows SDK 目录抄的骨架，里面只有 `xxx.exe`，所以
+   `Bootstrap.stepLinks()` 会把不带后缀的名字逐个补成软链（真跑的是 `aapt2` /
+   `zipalign`，另外四个指向 `libtoolstub.so` 只为过存在性检查）。
 
 ## 目录
 

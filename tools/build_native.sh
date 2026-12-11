@@ -53,4 +53,9 @@ echo "== libjava_shim.so（PIE 可执行，兼作软链入口）=="
 "$CC" $TARGET $FLAGS -fPIE -pie -Wl,--export-dynamic \
   -o "$OUTDIR/libjava_shim.so" "$CPP/java_shim.c" -ldl -llog
 
-ls -la "$OUTDIR/libpty.so" "$OUTDIR/libjava_shim.so"
+# build-tools 里 aapt / aidl / dexdump / split-select 的占位：AGP 只检查存在性，
+# 真被调用时给出可读的提示而不是崩在 aapt2 的 usage 里
+echo "== libtoolstub.so（PIE 可执行，占位）=="
+"$CC" $TARGET $FLAGS -fPIE -pie -o "$OUTDIR/libtoolstub.so" "$CPP/tool_stub.c"
+
+ls -la "$OUTDIR/libpty.so" "$OUTDIR/libjava_shim.so" "$OUTDIR/libtoolstub.so"

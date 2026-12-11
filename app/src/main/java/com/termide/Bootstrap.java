@@ -556,13 +556,26 @@ public final class Bootstrap {
         linked += linkTool("zipalign", "libzipalign.so");
 
         /*
-         * AGP 不看 PATH，它按 SDK 布局去 build-tools/<ver>/ 找工具：
-         * aapt2 由 android.aapt2FromMavenOverride 指过来，zipalign 打包时可能被调用。
-         * sdk.zip 里这两个位置上是 0 字节占位文件（从 Windows SDK 目录抄的骨架），
-         * 这里改建成指向 nativeLibraryDir 真二进制的软链。
+         * AGP 不看 PATH，它按 SDK 布局去 build-tools/<ver>/ 找工具。
+         *
+         * 而且 BuildToolInfo.isValid() 会把该版本「应当存在」的工具逐个
+         * File.exists() 一遍，缺一个就报 "Build-tool 34.0.0 is missing XXX"，
+         * 在算任务依赖的阶段就整条构建失败 —— 哪怕那个工具根本不会被调用。
+         *
+         * 34.0.0 在 Linux 上要求：aapt aapt2 aidl zipalign dexdump split-select
+         * 再加 core-lambda-stubs.jar（sdk.zip 里已经带了真的）。
+         * sdk.zip 是从 Windows SDK 目录抄的骨架，里面只有 xxx.exe，
+         * 而 Linux 侧要的是不带后缀的名字 —— 所以这里逐个补上。
+         *
+         * 其中只有 aapt2 / zipalign 是真二进制（nativeLibraryDir 里的），
+         * 另外四个指向 libtoolstub.so，只为过存在性检查，真被调用会打印说明。
          */
         linked += linkInBuildTools("aapt2", "libaapt2.so");
         linked += linkInBuildTools("zipalign", "libzipalign.so");
+        linked += linkInBuildTools("aapt", "libtoolstub.so");
+        linked += linkInBuildTools("aidl", "libtoolstub.so");
+        linked += linkInBuildTools("dexdump", "libtoolstub.so");
+        linked += linkInBuildTools("split-select", "libtoolstub.so");
 
         Log.i(TAG, "links: " + linked + (missing.length() > 0 ? " 缺少:" + missing : ""));
         if (missing.length() > 0) {
@@ -644,11 +657,15 @@ public final class Bootstrap {
          * 只有真正的 system property 才拦得住它去 dlopen native-platform（glibc 的
          * .so 在 bionic 上必然失败）。
          */
-        env.put("GRADLE_OPTS", "-Xmx1024m -Xms64m"
+        env.put("GRADLE_OPTS", "-Xmx1536m -Xms64m"
+                + " -XX:MaxMetaspaceSize=512m"
+                + " -XX:-UsePerfData"
                 + " -Dorg.gradle.native=false"
                 + " -Dorg.gradle.vfs.watch=false"
                 + " -Djdk.lang.Process.launchMechanism=FORK"
                 + " -Djava.net.preferIPv4Stack=true"
+                + " -Djava.io.tmpdir=" + tmp.getAbsolutePath()
+                + " -Duser.home=" + homePath()
                 + " -Dfile.encoding=UTF-8");
         env.put("TERM", "xterm-256color");
         env.put("COLORTERM", "truecolor");
