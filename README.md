@@ -2,34 +2,41 @@
 
 一个把 Linux 用户态、JDK、Android SDK 和 Gradle 装进 APK 的安卓终端。
 
-**当前阶段（v0.9）：带 IDE 外壳 —— 文件树、多标签、可编辑高亮编辑器、终端，终端里能跑 gradle 离线出包。**
+**当前阶段（v1.0）：Android Studio 风格界面 —— 左侧工具窗口条、编辑器标签、底部可折叠 Terminal 面板、状态栏，终端里能跑 gradle 离线出包。**
 
 ## 界面
 
 ```
-┌──────────────────────────────────────┐
-│ ☰  MainActivity.java          ▶   ⋯ │  工具栏
-│    ~/hello/app/src/main/java/...     │
-├──────────────────────────────────────┤
-│  >_ 终端  │ ▪ MainActivity.java  ×  │  标签栏
-├──────────────────────────────────────┤
-│  1  package com.hello;               │
-│  2                                   │  编辑器
-│  3  import android.app.Activity;     │
-│  4  ...                              │
-├──────────────────────────────────────┤
-│ 行 4，列 8    Java    UTF-8    保存  │  状态栏（文件标签）
-└──────────────────────────────────────┘
+┌──────────────────────────────────────────────┐
+│ ≡  hello  ▾                        ▶    ⋯   │ 主工具栏 40dp
+├──┬───────────────────────────────────────────┤
+│📁│ app/build.gradle ×│ MainActivity.java ×   │ 编辑器标签 34dp
+│⚒ ├───────────────────────────────────────────┤
+│>_│  1  package com.hello;                    │
+│  │  2                                        │ 编辑器（当前行高亮）
+│  │  3  import android.app.Activity;          │
+│  ├───────────────────────────────────────────┤
+│  │ ▾ Terminal                          ⤢  × │ 工具窗口标题 28dp
+│  │ ~/hello $ gradle assembleDebug            │ 终端（可折叠 / 全屏）
+│  │ [ESC][TAB][CTRL][ALT][←][↑][↓][→] …       │ 功能键行 38dp
+├──┴───────────────────────────────────────────┤
+│ ~/hello/app/build.gradle  Ln 4, Col 8  Java  │ 状态栏 22dp
+└──────────────────────────────────────────────┘
 ```
 
-- **☰ 抽屉**：`~/` 下的文件树，点目录展开、点文件开标签；长按重命名/删除/复制路径；
-  `＋` 新建文件或文件夹；默认展开内置示例 `~/hello`
-- **标签**：终端和文件混排，文件带 `●` 脏标记，`×` 关闭（终端标签不允许关）
-- **▶ 构建**：从当前文件向上找 `settings.gradle` 定位工程根，切回终端执行
+- **左侧工具窗口条**：Project（文件树）/ 构建 / Terminal / 设置，选中项左侧压 2dp 蓝条，
+  和 AS 的工具窗口按钮一个位置
+- **编辑器标签**：文件类型色块 + 文件名 + `×`，脏标记 `*`；选中标签底色与编辑器一致、
+  顶部压 2dp 蓝线，视觉上和下方内容连成一片
+- **底部 Terminal**：点标题栏折叠/展开，`⤢` 全屏（隐藏编辑器和标签），`×` 折叠；
+  终端不再是标签页，而是和 AS 一样的工具窗口
+- **Project 面板**：从工具条右侧滑出（不是屏幕边缘），行内「展开箭头 + 类型图标 + 文件名」，
+  选中行铺深蓝底
+- **欢迎页**：没有打开文件时显示，带「打开 Project / 新建文件 / 构建 hello」三个入口
+- **▶ 构建**：从当前文件向上找 `settings.gradle` 定位工程根，展开终端执行
   `cd <工程> && gradle assembleDebug`
-- **编辑器**：行号、当前行高亮、Java/Kotlin/XML/Gradle/Shell/JSON/Properties/Markdown
-  语法着色、软换行、`Ctrl+S` 保存、2 MB 上限
-- **⋯ 菜单**：保存 / 全部保存 / 关闭 / 清屏 / Ctrl-C / 字号 / 重启会话
+- **编辑器**：行号、当前行高亮、Darcula 语法着色、软换行、`Ctrl+S` 保存、2 MB 上限
+- **⋯ 菜单**：新建 / 保存 / 全部保存 / 清屏 / Ctrl-C / 字号 / 重启会话
 
 ## 它做了什么
 
@@ -95,21 +102,48 @@
    `jlink`/`jmod` 都在 `jdk.jlink` 模块（没有 `jdk.jmod` 这个模块），
    `jar` 在 `jdk.jartool`，`keytool` 在 `java.base`。
 
+## UI 层（v1.0，Android Studio 新 UI 风格）
+
+配色照 IntelliJ New UI Dark：编辑器 `#1E1F22`、工具栏/面板 `#2B2D30`、强调蓝 `#3574F0`；
+语法色是 Darcula 新版（关键字橙 `#CF8E6D`、字符串绿 `#6AAB73`、数字青 `#2AACB8`）。
+仍然零第三方依赖，抽屉、标签、图标、编辑器全是 framework API 手写。
+
+- **图标**：`ui/ToolIcon` 在 24×24 网格里用 Path 画线框（菜单/文件夹/锤子/终端/滑块/
+  更多/三角/叉/箭头/全屏）。不用 emoji —— 会被渲染成彩色，放进灰色工具条里很跳。
+- **文件类型**：`ui/FileTypeBadge` 是「圆角小方块 + 单字母」，Java 蓝、XML 橙、
+  Gradle 绿、Kotlin 紫，模拟 AS 的彩色文件图标。
+- **标签**：`ui/TabBar` 的 chip 自己铺底色（`SURFACE` / 选中时 `ED_BG`），
+  父容器铺 `LINE`、chip 之间留 1dp 缝，缝里透出的就是分隔线；
+  选中标签顶部压 2dp 蓝线。**别把底色铺在 body 上**：顶部那条线隐藏时会露出父容器的线色。
+- **工具窗口**：终端是 `work` 里最后一个子 view，三态（折叠 28dp / 常规 196dp /
+  全屏 weight=1）。切全屏时把标签栏和编辑器 `GONE`，高度靠 `LayoutParams.weight`
+  而不是重新 addView —— 这样 `TerminalView` 不会被 detach，pty 会话不受影响。
+- **当前行高亮**：画在 `CodeEditText.onDraw` 里 `super.onDraw` 之前，纵向用
+  `getTotalPaddingTop() + getLineTop(line) - getScrollY()`；行号栏用同一个公式，
+  所以两边严格对齐。
+
 ## 目录
 
 ```
 app/src/main/cpp/pty.c           伪终端 JNI
-app/src/main/cpp/java_shim.c     JVM 启动器（java / javac / gradle 入口）
+app/src/main/cpp/java_shim.c     JVM 启动器（java / javac / gradle / jlink 入口）
 app/src/main/java/com/termide/
-  MainActivity.java              全屏终端 + 快捷键栏
+  MainActivity.java              IDE 外壳（工具栏 + 工具条 + 标签 + 工具窗口 + 状态栏）
   Bootstrap.java                 解压资产、建软链、写 Gradle 配置、注入环境变量
   Fs.java                        解压 / 软链 / 递归删除
+  ui/Theme.java                  配色与尺寸常量
+  ui/ToolIcon.java               手绘线框图标
+  ui/FileTypeBadge.java          文件类型小方块
+  ui/TabBar.java                 编辑器标签栏
+  ui/FileTreeView.java           Project 面板（拍平的树）
+  ui/CodeEditor.java             行号 + 当前行 + 高亮 + 保存
+  ui/SyntaxHighlighter.java      手写扫描式着色器
   terminal/TerminalEmulator.java VT100/xterm 状态机
   terminal/TerminalView.java     渲染 + 触摸滚动
   terminal/TerminalInput.java    隐藏 EditText 收输入法
   terminal/KeyMapper.java        按键 → 转义序列
   terminal/TerminalSession.java  pty 读写线程
-tools/build_native.sh            编译两个原生库
+tools/build_native.sh            编译原生库
 ```
 
 ## 构建

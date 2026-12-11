@@ -1,11 +1,12 @@
 package com.termide.ui;
 
 import android.content.Context;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -14,8 +15,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 标签栏。每个标签是「图标 + 标题 + ×」，选中时底色变亮并在底部压一条强调线。
- * 用 HorizontalScrollView 横着放，标签多了自己滚。
+ * 编辑器标签栏，照 Android Studio 的样子做：
+ *
+ * - 标签之间 1dp 竖线，靠父容器底色透出来；
+ * - 选中的标签底色与编辑器一致（#1E1F22），视觉上和下方内容连成一片；
+ * - 选中标签顶部压一条 2dp 的蓝线（IntelliJ 的标志性做法）；
+ * - 标题前面是文件类型小方块，后面是关闭按钮。
+ *
+ * 高度固定 34dp，标签多了横向滚动。
  */
 public final class TabBar extends HorizontalScrollView {
 
@@ -33,13 +40,18 @@ public final class TabBar extends HorizontalScrollView {
     public TabBar(Context c) {
         super(c);
         setHorizontalScrollBarEnabled(false);
-        setBackgroundColor(Theme.SURFACE);
         setFillViewport(false);
+        /*
+         * 标签栏本身铺 SURFACE；里面的 row 铺 LINE —— chip 之间留 1dp 缝，
+         * 缝里透出 row 的底色就成了分隔线。chips 没占满时右边仍是 SURFACE，
+         * 不会出现一条突兀的亮带。
+         */
+        setBackgroundColor(Theme.SURFACE);
 
         row = new LinearLayout(c);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(Theme.dp(c, 4), 0, Theme.dp(c, 4), 0);
+        row.setBackgroundColor(Theme.LINE);
         addView(row, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
     }
@@ -48,20 +60,23 @@ public final class TabBar extends HorizontalScrollView {
         this.listener = l;
     }
 
-    public int add(String icon, String title) {
+    public int add(String title) {
         Chip chip = new Chip(getContext());
         chip.index = chips.size();
         chips.add(chip);
-        row.addView(chip, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        chip.bind(icon, title, false);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.rightMargin = 1;   // 透出父容器底色，形成 1dp 竖分隔
+        row.addView(chip, lp);
+
+        chip.bind(title, false);
         return chip.index;
     }
 
     public void setTitle(int i, String title, boolean dirty) {
         if (i < 0 || i >= chips.size()) return;
-        Chip c = chips.get(i);
-        c.bind(c.iconText, title, dirty);
+        chips.get(i).bind(title, dirty);
     }
 
     public void remove(int i) {
@@ -77,14 +92,20 @@ public final class TabBar extends HorizontalScrollView {
         }
     }
 
+    /** -1 表示没有任何标签被选中（全部关闭，显示欢迎页） */
     public void select(int i) {
-        if (i < 0 || i >= chips.size()) return;
         selected = i;
         for (int k = 0; k < chips.size(); k++) chips.get(k).setActive(k == i);
+        if (i < 0 || i >= chips.size()) return;
         final View target = chips.get(i);
         post(() -> {
-            int x = target.getLeft() - Theme.dp(getContext(), 24);
-            smoothScrollTo(Math.max(0, x), 0);
+            /* 已经完整可见就别动，免得点一下标签整条就滚 */
+            int left = target.getLeft();
+            int right = target.getRight();
+            int cur = getScrollX();
+            if (left < cur || right > cur + getWidth()) {
+                smoothScrollTo(Math.max(0, left - Theme.dp(getContext(), 24)), 0);
+            }
         });
         if (listener != null) listener.onSelect(i);
     }
@@ -99,78 +120,76 @@ public final class TabBar extends HorizontalScrollView {
 
     private final class Chip extends LinearLayout {
 
-        private final TextView icon;
+        private final View topLine;
+        private final LinearLayout body;
+        private final FileTypeBadge badge;
         private final TextView title;
-        private final View underline;
+        private final ToolIcon close;
         private final GradientDrawable bg = new GradientDrawable();
 
         int index;
-        String iconText = "";
 
         Chip(Context c) {
             super(c);
             setOrientation(VERTICAL);
             setClickable(true);
+            /* 底色铺在整个 chip 上：顶部那条 2dp 线隐藏时才不会露出 row 的 LINE 色 */
+            bg.setColor(Theme.SURFACE);
+            setBackground(bg);
 
-            bg.setCornerRadius(Theme.dp(c, 7));
+            topLine = new View(c);
+            topLine.setBackgroundColor(Theme.ACCENT);
+            addView(topLine, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(c, 2)));
 
-            LinearLayout top = new LinearLayout(c);
-            top.setOrientation(HORIZONTAL);
-            top.setGravity(Gravity.CENTER_VERTICAL);
-            top.setPadding(Theme.dp(c, 9), 0, Theme.dp(c, 4), 0);
-            top.setBackground(bg);
+            body = new LinearLayout(c);
+            body.setOrientation(HORIZONTAL);
+            body.setGravity(Gravity.CENTER_VERTICAL);
+            body.setPadding(Theme.dp(c, 8), 0, Theme.dp(c, 3), 0);
+            addView(body, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 0, 1f));
 
-            icon = new TextView(c);
-            icon.setTypeface(Typeface.MONOSPACE);
-            icon.setTextSize(9.5f);
-            icon.setGravity(Gravity.CENTER);
-            top.addView(icon, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            badge = new FileTypeBadge(c, 13);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    Theme.dp(c, 13), Theme.dp(c, 13));
+            blp.rightMargin = Theme.dp(c, 6);
+            body.addView(badge, blp);
 
             title = new TextView(c);
             title.setTextSize(12f);
             title.setSingleLine(true);
-            title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-            title.setPadding(Theme.dp(c, 5), 0, Theme.dp(c, 6), 0);
-            title.setMaxWidth(Theme.dp(c, 130));
-            top.addView(title, new LinearLayout.LayoutParams(
+            title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            title.setMaxWidth(Theme.dp(c, 132));
+            body.addView(title, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-            TextView close = new TextView(c);
-            close.setText("×");
-            close.setTextSize(14f);
-            close.setGravity(Gravity.CENTER);
-            close.setPadding(Theme.dp(c, 4), 0, Theme.dp(c, 7), 0);
-            close.setOnClickListener(v -> {
+            FrameLayout closeBox = new FrameLayout(c);
+            close = new ToolIcon(c, ToolIcon.CLOSE, 11);
+            FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                    Theme.dp(c, 11), Theme.dp(c, 11), Gravity.CENTER);
+            closeBox.addView(close, clp);
+            closeBox.setPadding(Theme.dp(c, 3), 0, Theme.dp(c, 3), 0);
+            closeBox.setOnClickListener(v -> {
                 if (listener != null) listener.onClose(index);
             });
-            top.addView(close, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-            addView(top, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 0, 1f));
-
-            underline = new View(c);
-            underline.setBackgroundColor(Theme.ACCENT);
-            addView(underline, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(c, 2)));
+            body.addView(closeBox, new LinearLayout.LayoutParams(
+                    Theme.dp(c, 22), ViewGroup.LayoutParams.MATCH_PARENT));
 
             setOnClickListener(v -> {
                 if (listener != null) listener.onSelect(index);
             });
         }
 
-        void bind(String iconText, String text, boolean dirty) {
-            this.iconText = iconText;
-            icon.setText(iconText);
-            title.setText(dirty ? text + " ●" : text);
+        void bind(String text, boolean dirty) {
+            badge.bind(text);
+            title.setText(dirty ? text + " *" : text);
         }
 
         void setActive(boolean active) {
-            bg.setColor(active ? Theme.SURFACE_2 : 0x00000000);
-            underline.setVisibility(active ? View.VISIBLE : View.INVISIBLE);
+            bg.setColor(active ? Theme.ED_BG : Theme.SURFACE);
+            topLine.setVisibility(active ? View.VISIBLE : View.INVISIBLE);
             title.setTextColor(active ? Theme.TEXT : Theme.TEXT_DIM);
-            icon.setTextColor(active ? Theme.ACCENT : Theme.TEXT_FAINT);
+            close.setColor(active ? Theme.TEXT_DIM : Theme.TEXT_FAINT);
         }
     }
 }

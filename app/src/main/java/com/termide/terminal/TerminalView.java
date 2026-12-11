@@ -28,8 +28,9 @@ public final class TerminalView extends View {
         void onTap();
     }
 
-    private static final int DEFAULT_FG = 0xFFD7DAE0;
-    private static final int DEFAULT_BG = 0xFF101216;
+    /* 和 Android Studio 编辑器同色，终端面板嵌在 IDE 里不会割裂 */
+    private static final int DEFAULT_FG = 0xFFBCBEC4;
+    private static final int DEFAULT_BG = 0xFF1E1F22;
 
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint bgPaint = new Paint();

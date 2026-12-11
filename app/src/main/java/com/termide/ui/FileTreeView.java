@@ -10,6 +10,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AbsListView;
 import android.widget.BaseAdapter;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -23,11 +24,14 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 抽屉里的文件树。
+ * Project 面板（左侧抽屉里的文件树），照 Android Studio 的样式：
  *
- * 没有做真正的树控件，而是把树「拍平」成一个 List（每个节点带 depth），
- * 交给 ListView 渲染 —— 展开/收起只是重算这个 List，缩进用 padding 表示。
- * 这样不用处理 View 的复用和递归层级，几千个文件也不卡。
+ * - 顶部是「Project + 路径 + 刷新/新建/更多」的面板标题栏；
+ * - 每行「展开箭头 + 文件类型图标 + 文件名」，目录用线框文件夹图标；
+ * - 文件名统一浅色（AS 里靠图标区分类型，不给文件名上色）；
+ * - 选中的行铺一层深蓝底（#2E436E）。
+ *
+ * 树本身是「拍平」成带 depth 的 List 交给 ListView 的，展开/收起只重算列表。
  */
 public final class FileTreeView extends LinearLayout {
 
@@ -49,6 +53,7 @@ public final class FileTreeView extends LinearLayout {
 
     private File root;
     private File lastDir;
+    private String selectedPath;
     private boolean showHidden;
     private Listener listener;
 
@@ -57,29 +62,36 @@ public final class FileTreeView extends LinearLayout {
         setOrientation(VERTICAL);
         setBackgroundColor(Theme.SURFACE);
 
-        /* ---- 顶部路径栏 ---- */
+        /* ---- 面板标题栏 ---- */
         LinearLayout head = new LinearLayout(c);
         head.setOrientation(HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(Theme.dp(c, 6), 0, Theme.dp(c, 4), 0);
+        head.setPadding(Theme.dp(c, 12), 0, Theme.dp(c, 4), 0);
         head.setBackgroundColor(Theme.SURFACE);
 
+        TextView title = new TextView(c);
+        title.setText("Project");
+        title.setTextSize(11f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(Theme.TEXT);
+        head.addView(title);
+
         pathView = new TextView(c);
-        pathView.setTextSize(12.5f);
+        pathView.setTextSize(9.5f);
         pathView.setTypeface(Typeface.MONOSPACE);
-        pathView.setTextColor(Theme.TEXT_DIM);
+        pathView.setTextColor(Theme.TEXT_FAINT);
         pathView.setSingleLine(true);
         pathView.setEllipsize(TextUtils.TruncateAt.START);
-        pathView.setPadding(Theme.dp(c, 6), 0, 0, 0);
+        pathView.setPadding(Theme.dp(c, 7), 0, 0, 0);
         head.addView(pathView, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
-        head.addView(iconBtn("⟳", "刷新", v -> refresh()));
-        head.addView(iconBtn("＋", "新建", v -> {
+        head.addView(iconBtn(ToolIcon.MORE, "更多", v -> showMore()));
+        head.addView(iconBtn(ToolIcon.FOLDER, "新建", v -> {
             if (listener != null) listener.onRequestNew(lastDir != null ? lastDir : root);
         }));
-        head.addView(iconBtn("⋯", "更多", v -> showMore()));
+        head.addView(iconBtn(ToolIcon.EXPAND, "刷新", v -> refresh()));
 
-        addView(head, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(c, 42)));
+        addView(head, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(c, 36)));
 
         View divider = new View(c);
         divider.setBackgroundColor(Theme.LINE);
@@ -92,6 +104,7 @@ public final class FileTreeView extends LinearLayout {
         list.setDividerHeight(0);
         list.setVerticalScrollBarEnabled(false);
         list.setCacheColorHint(0);
+        list.setBackgroundColor(Theme.SURFACE);
 
         StateListDrawable sel = new StateListDrawable();
         sel.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(Theme.SURFACE_2));
@@ -106,6 +119,8 @@ public final class FileTreeView extends LinearLayout {
                 lastDir = n.file;
                 rebuild();
             } else {
+                selectedPath = n.file.getAbsolutePath();
+                adapter.notifyDataSetChanged();
                 if (listener != null) listener.onOpenFile(n.file);
             }
         });
@@ -127,8 +142,9 @@ public final class FileTreeView extends LinearLayout {
     public void setRoot(File dir) {
         this.root = dir;
         this.lastDir = dir;
+        this.selectedPath = null;
         expanded.clear();
-        /* 内置示例工程默认展开，省得用户第一次进来面对一个折叠的目录发呆 */
+        /* 内置示例工程默认展开，省得第一次进来面对一个折叠的目录 */
         if (dir != null) {
             File hello = new File(dir, "hello");
             if (hello.isDirectory()) expanded.add(hello.getAbsolutePath());
@@ -152,6 +168,7 @@ public final class FileTreeView extends LinearLayout {
             expanded.add(p.getAbsolutePath());
             p = p.getParentFile();
         }
+        selectedPath = f.getAbsolutePath();
         rebuild();
         for (int i = 0; i < nodes.size(); i++) {
             if (nodes.get(i).file.equals(f)) {
@@ -295,16 +312,17 @@ public final class FileTreeView extends LinearLayout {
         android.widget.Toast.makeText(getContext(), s, android.widget.Toast.LENGTH_SHORT).show();
     }
 
-    private TextView iconBtn(String label, String desc, View.OnClickListener l) {
-        TextView t = new TextView(getContext());
-        t.setText(label);
-        t.setTextSize(15f);
-        t.setTextColor(Theme.TEXT_DIM);
-        t.setGravity(Gravity.CENTER);
-        t.setContentDescription(desc);
-        t.setLayoutParams(new LayoutParams(Theme.dp(getContext(), 38), Theme.dp(getContext(), 38)));
-        t.setOnClickListener(l);
-        return t;
+    private View iconBtn(int iconType, String desc, View.OnClickListener l) {
+        FrameLayout box = new FrameLayout(getContext());
+        box.setContentDescription(desc);
+        ToolIcon ic = new ToolIcon(getContext(), iconType, 13);
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(
+                Theme.dp(getContext(), 13), Theme.dp(getContext(), 13), Gravity.CENTER);
+        box.addView(ic, ilp);
+        box.setOnClickListener(l);
+        box.setLayoutParams(new LayoutParams(Theme.dp(getContext(), 30),
+                Theme.dp(getContext(), 30)));
+        return box;
     }
 
     /* ============================ 数据 ============================ */
@@ -346,6 +364,9 @@ public final class FileTreeView extends LinearLayout {
     private final class Row extends LinearLayout {
 
         private final TextView arrow;
+        private final FrameLayout iconSlot;
+        private final ToolIcon folderIcon;
+        private final FileTypeBadge badge;
         private final TextView name;
 
         Row(Context c) {
@@ -353,20 +374,34 @@ public final class FileTreeView extends LinearLayout {
             setOrientation(HORIZONTAL);
             setGravity(Gravity.CENTER_VERTICAL);
             setLayoutParams(new AbsListView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(c, 42)));
+                    ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(c, Theme.ROW_H)));
 
             arrow = new TextView(c);
             arrow.setTypeface(Typeface.MONOSPACE);
-            arrow.setTextSize(10f);
+            arrow.setTextSize(9f);
             arrow.setGravity(Gravity.CENTER);
-            addView(arrow, new LayoutParams(Theme.dp(c, 18),
+            arrow.setTextColor(Theme.TEXT_DIM);
+            addView(arrow, new LayoutParams(Theme.dp(c, 14),
                     ViewGroup.LayoutParams.MATCH_PARENT));
 
+            iconSlot = new FrameLayout(c);
+            addView(iconSlot, new LayoutParams(Theme.dp(c, 18),
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+
+            folderIcon = new ToolIcon(c, ToolIcon.FOLDER, 13);
+            folderIcon.setColor(0xFFB8A44A);
+            iconSlot.addView(folderIcon, new FrameLayout.LayoutParams(
+                    Theme.dp(c, 13), Theme.dp(c, 13), Gravity.CENTER));
+
+            badge = new FileTypeBadge(c, 13);
+            iconSlot.addView(badge, new FrameLayout.LayoutParams(
+                    Theme.dp(c, 13), Theme.dp(c, 13), Gravity.CENTER));
+
             name = new TextView(c);
-            name.setTextSize(13.5f);
+            name.setTextSize(13f);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-            name.setPadding(Theme.dp(c, 4), 0, 0, 0);
+            name.setPadding(Theme.dp(c, 6), 0, Theme.dp(c, 8), 0);
             addView(name, new LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         }
 
@@ -374,23 +409,22 @@ public final class FileTreeView extends LinearLayout {
             boolean dir = n.file.isDirectory();
             boolean open = dir && expanded.contains(n.file.getAbsolutePath());
 
-            arrow.setText(dir ? (open ? "▾" : "▸") : "");
-            arrow.setTextColor(Theme.ACCENT);
+            arrow.setText(dir ? (open ? "\u25BE" : "\u25B8") : "");
+
+            folderIcon.setVisibility(dir ? View.VISIBLE : View.GONE);
+            badge.setVisibility(dir ? View.GONE : View.VISIBLE);
+            if (!dir) badge.bind(n.file.getName());
+
             name.setText(n.file.getName());
-            name.setTextColor(dir ? Theme.TEXT : fileColor(n.file.getName()));
+            name.setTextColor(dir ? Theme.TEXT : 0xFFC9CCD3);
+            name.setTypeface(dir ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
 
-            setPadding(Theme.dp(getContext(), 8) + n.depth * Theme.dp(getContext(), 13),
-                    0, Theme.dp(getContext(), 10), 0);
+            boolean selected = !dir && selectedPath != null
+                    && selectedPath.equals(n.file.getAbsolutePath());
+            setBackgroundColor(selected ? Theme.ACCENT_SOFT : 0x00000000);
+
+            setPadding(Theme.dp(getContext(), 4) + n.depth * Theme.dp(getContext(), 12),
+                    0, 0, 0);
         }
-    }
-
-    private static int fileColor(String name) {
-        String n = name.toLowerCase();
-        if (n.endsWith(".java") || n.endsWith(".kt")) return 0xFFD9C08A;
-        if (n.endsWith(".xml")) return 0xFFCF8A92;
-        if (n.endsWith(".gradle") || n.endsWith(".kts") || n.endsWith(".properties")) return 0xFFC79BD8;
-        if (n.endsWith(".md")) return 0xFF8AB4E0;
-        if (n.endsWith(".apk") || n.endsWith(".zip") || n.endsWith(".jar")) return 0xFF7FBFA0;
-        return 0xFFC3CAD6;
     }
 }

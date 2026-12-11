@@ -267,10 +267,10 @@ public final class CodeEditor extends LinearLayout {
         Gutter(Context c) {
             super(c);
             bg.setColor(Theme.ED_GUTTER_BG);
-            line.setColor(Theme.LINE);
+            line.setColor(Theme.LINE_SOFT);
             num.setTypeface(Typeface.MONOSPACE);
             num.setTextAlign(Paint.Align.RIGHT);
-            cur.setColor(Theme.SURFACE_2);
+            cur.setColor(Theme.ED_CURRENT_LINE);
         }
 
         Paint paint() {
@@ -309,7 +309,11 @@ public final class CodeEditor extends LinearLayout {
                 if (y < -dp(20) || y > h + dp(20)) continue;
 
                 if (idx == curLine) {
-                    canvas.drawRect(0, y - text.getTextSize(), w, y + dp(4), cur);
+                    /* 用 lineTop/lineBottom 而不是基线上下去估，才能和编辑器里的
+                       当前行底色严格对齐 */
+                    int lt = padTop + l.getLineTop(v) - scrollY;
+                    int lb = padTop + l.getLineBottom(v) - scrollY;
+                    canvas.drawRect(0, lt, w, lb, cur);
                     num.setColor(Theme.ED_GUTTER_CUR);
                 } else {
                     num.setColor(Theme.ED_GUTTER_FG);
@@ -325,11 +329,13 @@ public final class CodeEditor extends LinearLayout {
 
     private static final class CodeEditText extends EditText {
 
+        private final Paint linePaint = new Paint();
         private Runnable scrollListener;
         private Runnable selectionListener;
 
         CodeEditText(Context c) {
             super(c);
+            linePaint.setColor(Theme.ED_CURRENT_LINE);
         }
 
         void setScrollListener(Runnable r) {
@@ -338,6 +344,27 @@ public final class CodeEditor extends LinearLayout {
 
         void setSelectionListener(Runnable r) {
             selectionListener = r;
+        }
+
+        /**
+         * 当前行底色。画在 super.onDraw 之前，文字压在上面。
+         *
+         * onDraw 拿到的 canvas 已经被父容器平移过（减掉了自己的 scroll），
+         * 所以纵向要再补一个 -getScrollY()，和行号栏的公式一致。
+         */
+        @Override
+        protected void onDraw(Canvas canvas) {
+            Layout l = getLayout();
+            if (l != null) {
+                int sel = getSelectionStart();
+                if (sel < 0) sel = 0;
+                if (sel > length()) sel = length();
+                int ln = l.getLineForOffset(sel);
+                float top = getTotalPaddingTop() + l.getLineTop(ln) - getScrollY();
+                float bot = getTotalPaddingTop() + l.getLineBottom(ln) - getScrollY();
+                canvas.drawRect(0, top, getWidth(), bot, linePaint);
+            }
+            super.onDraw(canvas);
         }
 
         @Override
@@ -349,6 +376,8 @@ public final class CodeEditor extends LinearLayout {
         @Override
         protected void onSelectionChanged(int selStart, int selEnd) {
             super.onSelectionChanged(selStart, selEnd);
+            /* 当前行高亮要跟着光标走 */
+            invalidate();
             if (selectionListener != null) selectionListener.run();
         }
     }
