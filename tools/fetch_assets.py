@@ -190,6 +190,125 @@ def _ar_members(path):
             yield name, data
 
 
+TERMUX_ROOT = "https://packages-cf.termux.dev/apt/termux-main"
+
+# JDK 的 lib/ 下这几个 .so 不在 openjdk 包里，是 Termux 单独打的包。
+# Bootstrap 把 $JAVA_HOME/lib 放进 LD_LIBRARY_PATH，libjvm 靠它解析这些没有
+# SONAME 的 shim 库，所以必须补进 jdk.zip。
+AUX_LIBS = {
+    "lib/libandroid-shmem.so": "libandroid-shmem",
+    "lib/libandroid-spawn.so": "libandroid-spawn",
+    "lib/libiconv.so": "libiconv",
+    "lib/libcharset.so": "libiconv",
+    "lib/libjpeg.so": "libjpeg-turbo",
+    "lib/liblcms2.so": "liblcms2",
+}
+
+_INDEX = None
+_DEBS = {}
+
+
+def termux_index():
+    """Termux 的 Packages 索引 → {包名: Filename}"""
+    global _INDEX
+    if _INDEX is not None:
+        return _INDEX
+    cache = os.path.join(ROOT, ".cache-assets", "Packages")
+    fetch("%s/dists/stable/main/binary-aarch64/Packages" % TERMUX_ROOT, cache, 100000)
+    _INDEX = {}
+    with open(cache, "r", encoding="utf-8", errors="replace") as f:
+        for block in f.read().split("\n\n"):
+            d = {}
+            for line in block.splitlines():
+                if ": " in line:
+                    k, v = line.split(": ", 1)
+                    d[k] = v.strip()
+            if d.get("Package") and d.get("Filename"):
+                _INDEX[d["Package"]] = d["Filename"]
+    return _INDEX
+
+
+def termux_deb(pkg):
+    """下载某个 Termux 包，返回本地 deb 路径（带缓存）"""
+    if pkg in _DEBS:
+        return _DEBS[pkg]
+    filename = termux_index().get(pkg)
+    if not filename:
+        raise SystemExit("Termux 源里没有包：%s" % pkg)
+    dest = os.path.join(ROOT, ".cache-assets", os.path.basename(filename))
+    _DEBS[pkg] = fetch("%s/%s" % (TERMUX_ROOT, filename), dest, 4096)
+    return _DEBS[pkg]
+
+
+def deb_payload(deb_path):
+    """deb → 解压出来的 tar 字节流"""
+    for name, blob in _ar_members(deb_path):
+        if name.startswith("data.tar"):
+            if name.endswith(".xz"):
+                return lzma.decompress(blob)
+            if name.endswith(".gz"):
+                import gzip
+
+                return gzip.decompress(blob)
+            raise SystemExit("不认识的压缩格式：%s（需要 zstd）" % name)
+    raise SystemExit("deb 里没有 data.tar：%s" % deb_path)
+
+
+def deb_read(deb_path, base):
+    """从 deb 里取路径以 /<base> 结尾的那个文件的内容"""
+    with tarfile.open(fileobj=io.BytesIO(deb_payload(deb_path))) as tf:
+        for m in tf.getmembers():
+            if m.isdir():
+                continue
+            name = m.name[2:] if m.name.startswith("./") else m.name
+            if not name.endswith("/" + base):
+                continue
+            try:
+                return tf.extractfile(m).read()
+            except (KeyError, AttributeError):
+                continue
+    return None
+
+
+def _aux_jdk_files(have):
+    """补齐 openjdk 包没带的东西：shim 库 + cacerts"""
+    out = []
+    for rel, pkg in AUX_LIBS.items():
+        if rel in have:
+            continue
+        try:
+            blob = deb_read(termux_deb(pkg), os.path.basename(rel))
+        except SystemExit as e:
+            # liblcms2 在 termux-x11 源里，主源没有；只有 AWT 的配色管理用它，
+            # 这个 IDE 全程 headless，缺了不影响
+            log("  ! %s 取不到（%s），跳过" % (rel, e))
+            continue
+        if not blob:
+            log("  ! %s 没在 %s 包里找到，跳过" % (rel, pkg))
+            continue
+        out.append((rel, blob))
+        log("  补 %s（%.2f MB ← %s）" % (rel, len(blob) / 1048576, pkg))
+
+    if "lib/security/cacerts" not in have:
+        # Termux 里它是指向 /etc/ssl/certs/java/cacerts 的软链，包内没有实体，
+        # 借当前这台机器 JDK 里那份（就是个标准 CA 信任库）
+        src = ""
+        jh = os.environ.get("JAVA_HOME", "")
+        if jh:
+            src = os.path.join(jh, "lib", "security", "cacerts")
+        if not os.path.isfile(src):
+            java = shutil.which("java") or ""
+            if java:
+                src = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(java))),
+                                   "lib", "security", "cacerts")
+        if not os.path.isfile(src):
+            raise SystemExit("缺 lib/security/cacerts，且没找到可借用的 JDK（设一下 JAVA_HOME）")
+        with open(src, "rb") as f:
+            out.append(("lib/security/cacerts", f.read()))
+        log("  补 lib/security/cacerts（借自 %s）" % src)
+    return out
+
+
 def build_jdk():
     log("[jdk.zip] Termux openjdk-17（aarch64）")
     cache = os.path.join(ROOT, ".cache-assets")
@@ -240,7 +359,7 @@ def build_jdk():
             name = m.name
             if name.startswith("./"):
                 name = name[2:]
-            if not m.isfile():
+            if m.isdir():
                 continue
             rel = None
             for p in prefixes:
@@ -251,7 +370,13 @@ def build_jdk():
                 continue
             if any(rel.startswith(s) for s in JDK_STRIP):
                 continue
-            items.append((rel, tf.extractfile(m).read()))
+            # legal/ 里那一大堆许可证是硬链接，cacerts 是指向包外的软链；
+            # extractfile 会自动跟随包内的链接，指向包外的就跳过，后面单独补。
+            try:
+                blob = tf.extractfile(m).read()
+            except (KeyError, AttributeError):
+                continue
+            items.append((rel, blob))
     if not items:
         raise SystemExit("openjdk 包里没解出任何文件，目录结构可能变了")
 
@@ -264,6 +389,7 @@ def build_jdk():
         raise SystemExit("JDK 里找不到 libjvm.so")
     log("  libjvm: %s" % libjvm[0])
 
+    items.extend(_aux_jdk_files(names))
     zip_store(os.path.join(ASSETS, "jdk.zip"), sorted(items))
 
 
@@ -382,6 +508,7 @@ M2SEED_APP = """plugins {
 android {
     namespace = "com.m2seed"
     compileSdk = 35
+    buildToolsVersion = "34.0.0"
 
     defaultConfig {
         applicationId = "com.m2seed"
@@ -392,15 +519,25 @@ android {
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 }
+"""
 
-// 跟 IDE 内置示例工程 ~/hello 保持一致：AGP 本体 + androidx.appcompat。
-// 这个工程唯一的作用就是把这两坨依赖灌进 Gradle 缓存，好被脚本转成离线 m2。
+# 第二个 seed：只把 appcompat 那一坨依赖解析下来（下载，不打包）。
+# 塞进上面那个工程一起 assembleDebug 会撞上 kotlin-stdlib 的重复类检查 ——
+# 那是打包阶段的事，跟「离线仓库里有没有这些 jar」无关。
+M2SEED_DEPS_APP = M2SEED_APP + """
 dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
+}
+
+tasks.register("seedDeps") {
+    doLast {
+        val files = configurations.getByName("debugRuntimeClasspath").files
+        println("seedDeps: " + files.size + " 个文件")
+    }
 }
 """
 
@@ -415,13 +552,13 @@ org.gradle.jvmargs=-Xmx2g
 """
 
 
-def _write_seed(dst):
+def _write_seed(dst, app_gradle):
     os.makedirs(os.path.join(dst, "app", "src", "main"), exist_ok=True)
     files = {
         "settings.gradle.kts": M2SEED_SETTINGS,
         "build.gradle.kts": M2SEED_ROOT,
         "gradle.properties": M2SEED_PROPS,
-        "app/build.gradle.kts": M2SEED_APP,
+        "app/build.gradle.kts": app_gradle,
         "app/src/main/AndroidManifest.xml": M2SEED_MANIFEST,
     }
     for rel, text in files.items():
@@ -431,23 +568,49 @@ def _write_seed(dst):
             f.write(text)
 
 
+def _gradle_launcher():
+    """优先用刚下好的 Gradle 发行版跑 seed 工程 —— 跟 App 内嵌的版本一致，
+    也不用再让 wrapper 去下一个 8.14.6。没有就退回仓库自带的 gradlew。"""
+    cache = os.path.join(ROOT, ".cache-assets", "gradle-%s-bin.zip" % GRADLE_VERSION)
+    if os.path.isfile(cache):
+        dist = os.path.join(ROOT, ".cache-assets", "gradle-dist")
+        home = os.path.join(dist, "gradle-%s" % GRADLE_VERSION)
+        if not os.path.isdir(home):
+            with zipfile.ZipFile(cache) as z:
+                z.extractall(dist)
+            bindir = os.path.join(home, "bin")
+            if os.path.isdir(bindir):
+                for f in os.listdir(bindir):
+                    os.chmod(os.path.join(bindir, f), 0o755)
+        exe = os.path.join(home, "bin", "gradle.bat" if os.name == "nt" else "gradle")
+        if os.path.isfile(exe):
+            log("  用发行版里的 gradle %s 跑 seed 工程" % GRADLE_VERSION)
+            return exe
+    return os.path.join(ROOT, "gradlew.bat" if os.name == "nt" else "gradlew")
+
+
 def build_m2():
     log("[m2*.zip] 离线 Maven 仓库（AGP 8.7.2 + androidx.appcompat 1.7.0）")
     work = os.path.join(ROOT, ".cache-assets", "m2")
     seed = os.path.join(work, "seed")
     gh = os.path.join(work, "gradle-home")
     os.makedirs(work, exist_ok=True)
-    _write_seed(seed)
 
-    gradlew = os.path.join(ROOT, "gradlew.bat" if os.name == "nt" else "gradlew")
-    cmd = [gradlew, "-p", seed, "--no-daemon", "--console=plain", "-g", gh, ":app:assembleDebug"]
-    log("  跑一次 seed 工程，把依赖灌进缓存：%s" % " ".join(cmd[:5]))
     env = dict(os.environ)
     env.setdefault("ANDROID_SDK_ROOT", find_sdk())
     env["ANDROID_HOME"] = env["ANDROID_SDK_ROOT"]
-    proc = subprocess.run(cmd, cwd=ROOT, env=env)
-    if proc.returncode != 0:
-        raise SystemExit("seed 工程构建失败，没法生成离线仓库")
+
+    gradle = _gradle_launcher()
+    seeds = (
+        ("AGP 整条链路", seed, M2SEED_APP, ":app:assembleDebug"),
+        ("androidx 依赖", os.path.join(work, "seed-deps"), M2SEED_DEPS_APP, ":app:seedDeps"),
+    )
+    for label, proj, app_gradle, task in seeds:
+        _write_seed(proj, app_gradle)
+        cmd = [gradle, "-p", proj, "--no-daemon", "--console=plain", "-g", gh, task]
+        log("  seed（%s）：%s" % (label, task))
+        if subprocess.run(cmd, cwd=ROOT, env=env).returncode != 0:
+            raise SystemExit("seed 工程失败（%s），没法生成离线仓库" % label)
 
     src = os.path.join(gh, "caches", "modules-2", "files-2.1")
     if not os.path.isdir(src):

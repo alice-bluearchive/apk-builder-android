@@ -25,19 +25,19 @@ Release 里的 APK 由 GitHub Actions 编出来：仓库只存源码，JDK / Gra
 | 资产 | 来源 |
 | --- | --- |
 | `gradle.part1/2.zip` | services.gradle.org 的 `gradle-8.11.1-bin.zip`，按体积切两卷 |
-| `jdk.zip` | Termux 源的 `openjdk-17`（aarch64 / bionic），剥掉 jmods / demo / man / include |
+| `jdk.zip` | Termux 源的 `openjdk-17`（aarch64 / bionic），剥掉 jmods / demo / man / include；再补上 `libandroid-shmem` / `libandroid-spawn` / `libiconv` / `libjpeg-turbo` 里的几个 shim 库和 `lib/security/cacerts` |
 | `sdk.zip` | 本机 Android SDK 的 `platforms/android-35` + `build-tools/34.0.0` 占位 |
 | `termux.zip` | 系统的 terminfo 库 + CA 证书 + `tools/assets/exec-map.json` |
-| `m2*.zip` | 跑一次 `tools/m2seed` 工程，把 Gradle 缓存转成 maven 布局 |
+| `m2*.zip` | 脚本内置的两个 seed 工程各跑一遍（AGP 整条链路 + androidx 依赖），把 Gradle 缓存转成 maven 布局 |
 
 ```
 python3 tools/fetch_assets.py     # 生成全部 8 个包（--only jdk 只做其中一个）
-bash tools/build_native.sh        # 编 libpty / libjava_shim / libtoolstub，需要 NDK
 ./gradlew :app:assembleDebug
 ```
 
 需要 JDK 17、Android SDK（`platforms/android-35`、`platforms/android-36`、`build-tools/34.0.0`）、
-NDK，以及 `ncurses-term`（提供 terminfo）。`local.properties` 里写 `sdk.dir`。
+以及 `ncurses-term`（提供 terminfo）；`local.properties` 里写 `sdk.dir`。
+`jniLibs` 里的 `.so` 是入库的，只有改了 `app/src/main/cpp` 才需要 NDK 跑 `tools/build_native.sh`。
 
 ## 界面
 

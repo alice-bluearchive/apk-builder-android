@@ -44,26 +44,19 @@ jobs:
           sdkmanager --install \
             "platforms;android-35" \
             "platforms;android-36" \
-            "build-tools;34.0.0" > /dev/null
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0" > /dev/null
           echo "sdk: $ANDROID_SDK_ROOT"
-
-      - name: 确保有 NDK
-        run: |
-          if ! ls "$ANDROID_SDK_ROOT"/ndk/*/toolchains > /dev/null 2>&1; then
-            sdkmanager --install "ndk;27.0.12077973" > /dev/null
-          fi
-          ls -d "$ANDROID_SDK_ROOT"/ndk/*/ | head -1
 
       - name: 装 terminfo
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ncurses-term
 
+      # jniLibs 里的 .so 是入库的，CI 不再重编；改了 cpp 就在本地跑
+      # tools/build_native.sh 再把产物提交上来（那需要 NDK，CI 里下它太慢）。
       - name: 生成大体积资产（约 340 MB）
         run: python3 tools/fetch_assets.py
-
-      - name: 编 JNI 库
-        run: bash tools/build_native.sh
 
       - name: 读版本号
         id: ver
