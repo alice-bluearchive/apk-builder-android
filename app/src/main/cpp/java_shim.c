@@ -61,8 +61,26 @@ static const char *shim_err(void) { return dlerror(); }
 #define MAX_OPTS 512
 
 #ifndef DEFAULT_JAVA_HOME
-#define DEFAULT_JAVA_HOME "/data/user/0/com.termide/files/jre"
+#define DEFAULT_JAVA_HOME "/data/user/0/com.apkbuilder.studio/files/jre"
 #endif
+
+/*
+ * JAVA_HOME 没设时的兜底：$HOME 是 <files>/home，往上一级就是 <files>，
+ * 内置 JDK 在 <files>/jre。这么算不必把包名写死在 .so 里 —— 写死的话
+ * 一换包名，路径就指到上一个 App 的私有目录去了。
+ */
+static const char *derive_java_home(void) {
+    static char buf[512];
+    const char *h = getenv("HOME");
+    if (h == NULL || *h == '\0') return DEFAULT_JAVA_HOME;
+    const char *slash = strrchr(h, '/');
+    if (slash == NULL) return DEFAULT_JAVA_HOME;
+    size_t n = (size_t) (slash - h);
+    if (n + 5 > sizeof buf) return DEFAULT_JAVA_HOME;
+    memcpy(buf, h, n);
+    memcpy(buf + n, "/jre", 5);
+    return buf;
+}
 
 static void logmsg(const char *fmt, ...) {
     va_list ap;
@@ -595,7 +613,7 @@ int main(int argc, char **argv) {
     const char *name = namebuf;
 
     const char *home = getenv("JAVA_HOME");
-    if (!home || !*home) home = DEFAULT_JAVA_HOME;
+    if (!home || !*home) home = derive_java_home();
 
     /*
      * gradle 先分流：它的参数是 Gradle 自己的（assembleDebug、--offline…），

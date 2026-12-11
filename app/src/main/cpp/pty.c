@@ -137,7 +137,7 @@ static int start_pty(char *const argv[], char *const envp[], const char *cwd,
 
 /* 返回 int[]{ masterFd, pid } */
 JNIEXPORT jintArray JNICALL
-Java_com_termide_terminal_Pty_createSubprocess(JNIEnv *env, jclass clazz,
+Java_com_apkbuilder_studio_terminal_Pty_createSubprocess(JNIEnv *env, jclass clazz,
                                                jobjectArray argv, jobjectArray envp,
                                                jstring cwd, jint rows, jint cols) {
     (void) clazz;
@@ -179,7 +179,7 @@ done:
 
 /* 尺寸变化：内核据此给前台进程组发 SIGWINCH，全屏程序重绘 */
 JNIEXPORT void JNICALL
-Java_com_termide_terminal_Pty_setWindowSize(JNIEnv *env, jclass clazz,
+Java_com_apkbuilder_studio_terminal_Pty_setWindowSize(JNIEnv *env, jclass clazz,
                                             jint fd, jint rows, jint cols) {
     (void) env; (void) clazz;
     if (fd < 0 || rows <= 0 || cols <= 0) return;
@@ -192,7 +192,7 @@ Java_com_termide_terminal_Pty_setWindowSize(JNIEnv *env, jclass clazz,
 
 /* 阻塞等子进程结束，返回退出码（被信号杀死时 128 + signal） */
 JNIEXPORT jint JNICALL
-Java_com_termide_terminal_Pty_waitFor(JNIEnv *env, jclass clazz, jint pid) {
+Java_com_apkbuilder_studio_terminal_Pty_waitFor(JNIEnv *env, jclass clazz, jint pid) {
     (void) env; (void) clazz;
     int status = 0;
     for (;;) {
@@ -210,7 +210,46 @@ Java_com_termide_terminal_Pty_waitFor(JNIEnv *env, jclass clazz, jint pid) {
 
 /* 让子进程组收到指定信号（比如从菜单里"强制结束"时发 SIGHUP） */
 JNIEXPORT void JNICALL
-Java_com_termide_terminal_Pty_killProcessGroup(JNIEnv *env, jclass clazz, jint pid, jint sig) {
+Java_com_apkbuilder_studio_terminal_Pty_killProcessGroup(JNIEnv *env, jclass clazz, jint pid, jint sig) {
     (void) env; (void) clazz;
     if (pid > 0) kill(-(pid_t) pid, sig);
+}
+
+/* ============================ 注册 ============================ */
+
+/*
+ * 上面四个符号名里写死了包名（Java_<包名>_<类名>_<方法名>）。改包名忘了改它们，
+ * 症状就是「一点终端图标就闪退」：
+ *
+ *   UnsatisfiedLinkError: No implementation found for int[]
+ *       com.apkbuilder.studio.terminal.Pty.createSubprocess(...)
+ *
+ * 所以这里再用 RegisterNatives 兜一层：类名只出现在下面这一个字符串里，
+ * 以后换包名改这一行就够。注册失败（比如签名写错）不返回 JNI_ERR，
+ * 让 VM 退回按符号名查找，至少不会整个库加载失败。
+ */
+static const JNINativeMethod PTY_METHODS[] = {
+        {"createSubprocess", "([Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;II)[I",
+                (void *) Java_com_apkbuilder_studio_terminal_Pty_createSubprocess},
+        {"setWindowSize", "(III)V",
+                (void *) Java_com_apkbuilder_studio_terminal_Pty_setWindowSize},
+        {"waitFor", "(I)I",
+                (void *) Java_com_apkbuilder_studio_terminal_Pty_waitFor},
+        {"killProcessGroup", "(II)V",
+                (void *) Java_com_apkbuilder_studio_terminal_Pty_killProcessGroup},
+};
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
+    (void) reserved;
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6) != JNI_OK) return JNI_VERSION_1_6;
+
+    jclass cls = (*env)->FindClass(env, "com/apkbuilder/studio/terminal/Pty");
+    if (cls != NULL) {
+        (*env)->RegisterNatives(env, cls, PTY_METHODS,
+                                (jint) (sizeof(PTY_METHODS) / sizeof(PTY_METHODS[0])));
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return JNI_VERSION_1_6;
 }

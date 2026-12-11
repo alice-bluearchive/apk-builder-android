@@ -822,7 +822,8 @@ public final class GitPanel extends LinearLayout {
     private final class Tab extends LinearLayout {
         private final String base;
         private final TextView label;
-        private final View underline;
+        private final Paint barPaint = new Paint();
+        private boolean active;
         private int count = -1;
 
         Tab(Context c, String text) {
@@ -831,6 +832,7 @@ public final class GitPanel extends LinearLayout {
             setOrientation(VERTICAL);
             setClickable(true);
             setPadding(Theme.dp(c, 8), 0, Theme.dp(c, 8), 0);
+            barPaint.setColor(Theme.ACCENT);
 
             label = new TextView(c);
             label.setTextSize(10.5f);
@@ -840,12 +842,6 @@ public final class GitPanel extends LinearLayout {
             label.setText(base);
             addView(label, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, 0, 1f));
-
-            underline = new View(c);
-            underline.setBackgroundColor(Theme.ACCENT);
-            underline.setVisibility(INVISIBLE);
-            addView(underline, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, Theme.dp(c, 2)));
         }
 
         void setCount(int n) {
@@ -864,9 +860,19 @@ public final class GitPanel extends LinearLayout {
         }
 
         void setActive(boolean active) {
-            underline.setVisibility(active ? VISIBLE : INVISIBLE);
+            this.active = active;
             label.setTextColor(active ? Theme.TEXT : Theme.TEXT_DIM);
             label.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            invalidate();
+        }
+
+        /* 同 MainActivity.ToolTab：下划线画出来，别用 MATCH_PARENT 子 View 撑宽度 */
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            if (!active) return;
+            int h = Theme.dp(getContext(), 2);
+            canvas.drawRect(0, getHeight() - h, getWidth(), getHeight(), barPaint);
         }
     }
 

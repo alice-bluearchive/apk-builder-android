@@ -3,6 +3,8 @@ package com.apkbuilder.studio;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -377,7 +379,7 @@ public final class MainActivity extends Activity {
         nameBox.setOnClickListener(v -> openDrawer());
 
         projectTitle = new TextView(this);
-        projectTitle.setText("TermIDE");
+        projectTitle.setText("APK Builder Studio");
         projectTitle.setTextSize(13f);
         projectTitle.setTextColor(Theme.TEXT);
         projectTitle.setSingleLine(true);
@@ -567,12 +569,14 @@ public final class MainActivity extends Activity {
     private final class ToolTab extends FrameLayout {
         private final ToolIcon icon;
         private final TextView label;
-        private final View underline;
+        private final Paint barPaint = new Paint();
+        private boolean active;
 
         ToolTab(int iconType, String text, int which) {
             super(MainActivity.this);
             setClickable(true);
             setBackground(pressBg(0));
+            barPaint.setColor(Theme.ACCENT);
 
             LinearLayout row = new LinearLayout(MainActivity.this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -593,19 +597,29 @@ public final class MainActivity extends Activity {
 
             addView(row, new FrameLayout.LayoutParams(WC, MP));
 
-            underline = new View(MainActivity.this);
-            underline.setBackgroundColor(Theme.ACCENT);
-            underline.setVisibility(View.INVISIBLE);
-            addView(underline, new FrameLayout.LayoutParams(MP, dp(2), Gravity.BOTTOM));
-
             setOnClickListener(v -> selectToolTab(which));
         }
 
         void setActive(boolean active) {
+            this.active = active;
             icon.setColor(active ? Theme.ACCENT : Theme.TEXT_DIM);
             label.setTextColor(active ? Theme.TEXT : Theme.TEXT_DIM);
             label.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            underline.setVisibility(active ? View.VISIBLE : View.INVISIBLE);
+            invalidate();
+        }
+
+        /*
+         * 下划线直接画，不要放一个 MATCH_PARENT 宽的子 View：
+         * FrameLayout 在 WRAP_CONTENT 下会被那个子 View 撑满整行，
+         * 页签吃掉整个标题栏，右边的「最大化 / 关闭」被挤到屏幕外面
+         * —— 看起来就是「终端关不掉」。
+         */
+        @Override
+        protected void dispatchDraw(Canvas canvas) {
+            super.dispatchDraw(canvas);
+            if (!active) return;
+            int h = dp(2);
+            canvas.drawRect(0, getHeight() - h, getWidth(), getHeight(), barPaint);
         }
     }
 
@@ -703,8 +717,8 @@ public final class MainActivity extends Activity {
         box.addView(logo, llp);
 
         TextView title = new TextView(this);
-        title.setText("TermIDE");
-        title.setTextSize(20f);
+        title.setText("APK Builder Studio");
+        title.setTextSize(18f);
         title.setTextColor(Theme.TEXT);
         box.addView(title);
 
@@ -1226,7 +1240,7 @@ public final class MainActivity extends Activity {
         });
 
         new Thread(() -> {
-            progress.line("\u001b[38;5;39mTermIDE\u001b[0m  "
+            progress.line("\u001b[38;5;39mAPK Builder Studio\u001b[0m  "
                     + "Termux bash · JDK 17 · Android SDK · Gradle 8.11.1");
             progress.line("\u001b[38;5;244m首次启动要解压约 350 MB 用户态，之后不再重复\u001b[0m");
             progress.line("");
