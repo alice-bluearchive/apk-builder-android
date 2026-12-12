@@ -31,6 +31,10 @@
 - **工具窗口的「最大化 / 关闭」点不到**
   页签是 `FrameLayout`，里面一条 `MATCH_PARENT` 宽的下划线把 `WRAP_CONTENT` 的父容器撑满整行，
   两个按钮被推到屏幕外。下划线改成 `dispatchDraw` 里画矩形。
+- **发布包改由 CI 从源码现取现编**
+  1.6 起本页的 APK 完全是 GitHub Actions 跑出来的：仓库只存源码，JDK / Gradle / SDK / 离线仓库
+  现场生成；离线仓库改走 Maven Central 镜像，避开 Actions 出口 IP 的 429 限流。
+  附件里的 `SHA256SUMS.txt` 与实际包一致，可自行校验。
 
 ## 从源码构建
 
