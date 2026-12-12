@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -481,6 +482,10 @@ def build_gradle():
 M2SEED_SETTINGS = """pluginManagement {
     repositories {
         google()
+        // Maven Central 对 GitHub Actions 的共享出口会限流（429 Too Many Requests），
+        // 换成 Google 的官方镜像走 GCS，不限流；阿里云那份当兜底。
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        maven("https://maven.aliyun.com/repository/central")
         mavenCentral()
         gradlePluginPortal()
     }
@@ -489,6 +494,8 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        maven("https://maven.aliyun.com/repository/central")
         mavenCentral()
     }
 }
@@ -642,9 +649,26 @@ def build_m2():
     )
     for label, proj, app_gradle, task in seeds:
         _write_seed(proj, app_gradle)
-        cmd = [gradle, "-p", proj, "--no-daemon", "--console=plain", "-g", gh, task]
+        cmd = [
+            gradle, "-p", proj, "--no-daemon", "--console=plain", "-g", gh,
+            # 上游偶发 429 / 连接抖动时让 Gradle 自己多试几次
+            "-Dorg.gradle.internal.repository.max.retries=10",
+            "-Dorg.gradle.internal.repository.initial.backoff=3000",
+            task,
+        ]
         log("  seed（%s）：%s" % (label, task))
-        if subprocess.run(cmd, cwd=ROOT, env=env).returncode != 0:
+        rc = 1
+        for attempt in range(1, 4):
+            rc = subprocess.run(cmd, cwd=ROOT, env=env).returncode
+            if rc == 0:
+                break
+            if attempt < 3:
+                # 429 限流一般持续一两分钟，间隔给足再试
+                wait = 45 * attempt
+                log("  ! seed（%s）第 %d 次失败（rc=%d），%d 秒后重试"
+                    % (label, attempt, rc, wait))
+                time.sleep(wait)
+        if rc != 0:
             raise SystemExit("seed 工程失败（%s），没法生成离线仓库" % label)
 
     src = os.path.join(gh, "caches", "modules-2", "files-2.1")
