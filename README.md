@@ -6,13 +6,21 @@
 > 原名 TermIDE，v1.3 起包名改为 `com.apkbuilder.studio`、应用名改为 **APK Builder Studio**。
 > 代码目录、仓库名还留着 TermIde 的叫法，指的都是同一个东西。
 
-**当前版本 v1.5**：Android Studio 风格界面（New UI 配色）、设备存储工作区、Git 工具窗口、
+**当前版本 v1.6**：Android Studio 风格界面（New UI 配色）、设备存储工作区、Git 工具窗口、
 扩展系统；离线 Gradle 构建链路在真机上跑通（AGP 8.7.2 / Gradle 8.11.1 / JDK 17 / SDK 35）。
 
 ## 下载
 
-到 [Releases](https://github.com/alice-bluearchive/apk-builder-android/releases) 下 `apk-builder-studio-<版本>-debug.apk`，
+→ **[最新版 v1.6](https://github.com/alice-bluearchive/apk-builder-android/releases/latest)**（`apk-builder-studio-1.6-debug.apk`，约 328 MB）
+
 装到 Android 7.0（API 24）以上的 arm64 设备。首次启动会解压约 350 MB 工具链，之后秒开。
+
+下完可以对一下校验值（和附件 `SHA256SUMS.txt` 一致）：
+
+```sh
+sha256sum apk-builder-studio-1.6-debug.apk
+# 1e6f7c1330954d67cf8e1b63ef2495d1f5d2693460c21ea51dfe843ff5e4537d
+```
 
 Release 里的 APK 由 GitHub Actions 编出来：仓库只存源码，JDK / Gradle / SDK / 离线 Maven
 仓库这 340 MB 的资产在 CI 里现取现打，见下面的「构建」。
@@ -38,6 +46,22 @@ python3 tools/fetch_assets.py     # 生成全部 8 个包（--only jdk 只做其
 需要 JDK 17、Android SDK（`platforms/android-35`、`platforms/android-36`、`build-tools/34.0.0`）、
 以及 `ncurses-term`（提供 terminfo）；`local.properties` 里写 `sdk.dir`。
 `jniLibs` 里的 `.so` 是入库的，只有改了 `app/src/main/cpp` 才需要 NDK 跑 `tools/build_native.sh`。
+
+## 发版
+
+一条命令，改版本号 + 提交 + 打 tag + 推（只推 tag 才会触发 Actions 发 Release）：
+
+```sh
+tools/release.sh 1.7 "修了 xxx"
+```
+
+之后 Actions 跑约 3~4 分钟，新建 `v1.7` 的 Release 并把 APK 挂上去。
+
+CI 在发版前会替你把三件事验一遍，任何一件不过就直接红：
+
+1. **tag 名 == `v` + `versionName`** —— 防止拿老 tag 去 dispatch，只覆盖老 Release 的资产（踩过）；
+2. **`apksigner verify` + zip 结构**（EOCD 在末尾、`AndroidManifest.xml` / `classes.dex` / `resources.arsc` 都在）；
+3. **`aapt2 dump badging` 里的 `versionName`** —— 确认包内版本号和 tag 一致。
 
 ## 界面
 
@@ -216,10 +240,11 @@ app/src/main/java/com/apkbuilder/studio/
 tools/build_native.sh            编译原生库
 ```
 
-## 构建
+## 本地构建
 
 ```sh
 export JAVA_HOME=/path/to/jdk17      # AGP 8.7.2 需要 JDK 17+
+python3 tools/fetch_assets.py        # 生成 8 个资产包（CI 上也是这一步）
 bash tools/build_native.sh           # 改过 cpp/*.c 之后必须重跑
 ./gradlew assembleDebug
 ```

@@ -74,6 +74,21 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
           echo "版本：$v"
 
+      # 上一轮踩过的坑：拿老 tag（v1.5.0）去 dispatch，softprops 只会覆盖老 Release 的资产，
+      # 结果「发了版」但列表里还是旧版本，tag 和包也对不上。这里直接把这种输入拦死。
+      - name: 校验 tag 与版本号一致
+        if: startsWith(github.ref, 'refs/tags/') || github.event.inputs.tag != ''
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          TAG_INPUT: ${{ github.event.inputs.tag }}
+        run: |
+          TAG="${TAG_INPUT:-${GITHUB_REF#refs/tags/}}"
+          if [ "$TAG" != "v$VER" ]; then
+            echo "::error::tag '$TAG' 与 versionName '$VER' 不一致 —— 先改 app/build.gradle.kts 的 versionCode/versionName，再打新 tag"
+            exit 1
+          fi
+          echo "tag $TAG 与 versionName $VER 一致"
+
       - name: 构建 APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
@@ -85,6 +100,34 @@ jobs:
           cd out
           sha256sum *.apk | tee SHA256SUMS.txt
           ls -lh
+
+      # 发出去之前自证一遍：签名能过、zip 结构完整、包里写的版本号跟 tag 一样。
+      # 免得又出「下回来装不上 / 版本号还是老的」这种事。
+      - name: 校验签名、结构与版本号
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          APK="out/apk-builder-studio-$VER-debug.apk"
+          BT="$ANDROID_SDK_ROOT/build-tools/34.0.0"
+          echo "== apksigner =="
+          "$BT/apksigner" verify --verbose --print-certs "$APK" | tail -8
+          echo "== zip 结构 =="
+          python3 -c "
+import sys, zipfile
+p = sys.argv[1]
+with open(p, 'rb') as f:
+    f.seek(-22, 2)
+    assert f.read(4) == b'PK\x05\x06', 'EOCD 不在文件末尾（可能有尾部垃圾）'
+z = zipfile.ZipFile(p)
+names = set(z.namelist())
+for need in ('AndroidManifest.xml', 'classes.dex', 'resources.arsc'):
+    assert need in names, '缺条目 ' + need
+print('zip ok: %d 个条目' % len(names))
+" "$APK"
+          echo "== 包内版本号 =="
+          "$BT/aapt2" dump badging "$APK" | head -3 | tee /tmp/badging.txt
+          grep -q "versionName='$VER'" /tmp/badging.txt || {
+            echo "::error::APK 里的 versionName 不是 $VER"; exit 1; }
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
@@ -100,7 +143,29 @@ jobs:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           name: APK Builder Studio ${{ steps.ver.outputs.version }}
           body_path: .github/release-notes.md
+          make_latest: true
           files: |
             out/apk-builder-studio-${{ steps.ver.outputs.version }}-debug.apk
             out/SHA256SUMS.txt
           fail_on_unmatched_files: true
+
+      - name: 写构建摘要
+        if: always()
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          APK="out/apk-builder-studio-$VER-debug.apk"
+          {
+            echo "### APK Builder Studio $VER"
+            echo
+            if [ -f "$APK" ]; then
+              echo "| 项 | 值 |"
+              echo "| --- | --- |"
+              echo "| 版本 | \`$VER\` |"
+              echo "| 大小 | \`$(du -h "$APK" | cut -f1)\`（$(stat -c%s "$APK") 字节） |"
+              echo "| SHA256 | \`$(sha256sum "$APK" | cut -d' ' -f1)\` |"
+            else
+              echo "构建在出包前就停了，没有 APK。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
