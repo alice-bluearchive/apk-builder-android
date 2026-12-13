@@ -112,21 +112,10 @@ jobs:
           echo "== apksigner =="
           "$BT/apksigner" verify --verbose --print-certs "$APK" | tail -8
           echo "== zip 结构 =="
-          python3 -c "
-import sys, zipfile
-p = sys.argv[1]
-with open(p, 'rb') as f:
-    f.seek(-22, 2)
-    assert f.read(4) == b'PK\x05\x06', 'EOCD 不在文件末尾（可能有尾部垃圾）'
-z = zipfile.ZipFile(p)
-names = set(z.namelist())
-for need in ('AndroidManifest.xml', 'classes.dex', 'resources.arsc'):
-    assert need in names, '缺条目 ' + need
-print('zip ok: %d 个条目' % len(names))
-" "$APK"
+          python3 tools/check_apk.py "$APK"
           echo "== 包内版本号 =="
-          "$BT/aapt2" dump badging "$APK" | head -3 | tee /tmp/badging.txt
-          grep -q "versionName='$VER'" /tmp/badging.txt || {
+          "$BT/aapt2" dump badging "$APK" | head -3 | tee badging.txt
+          grep -q "versionName='$VER'" badging.txt || {
             echo "::error::APK 里的 versionName 不是 $VER"; exit 1; }
 
       - name: 上传构建产物
