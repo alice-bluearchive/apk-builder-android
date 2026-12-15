@@ -52,5 +52,5 @@ bash tools/build_native.sh        # 编 libpty / libjava_shim / libtoolstub
 
 - 终端不支持鼠标上报、括号粘贴、OSC 52（剪贴板）
 - 只验证过 `assembleDebug`；`installDebug` 需要 adb，暂不支持
-- 内置 git 是 `NO_CURL` 编的，`https://` 远程拉不动，`git://` 和本地路径可以；面板里只做「设置 origin」，push/pull 请回终端
+- 面板里只做本地操作和「设置 origin」；https 拉取/推送请回终端（那里的报错信息完整），私有仓库首次要输一次 token
 - 编辑器没有自动缩进、括号补全

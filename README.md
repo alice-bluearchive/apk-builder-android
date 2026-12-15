@@ -110,6 +110,7 @@ CI 在发版前会替你把三件事验一遍，任何一件不过就直接红�
 | Android SDK | `sdk.zip` → `files/sdk`（`platforms/android-35` + build-tools 骨架）；`aapt2` / `zipalign` 以软链指回 `nativeLibraryDir`，`aapt` / `aidl` / `dexdump` / `split-select` 指向 `libtoolstub.so`（只为过 AGP 的存在性检查） |
 | Gradle 8.11.1 | `gradle.part{1,2}.zip` → `files/gradle/gradle-8.11.1`；`gradle` 也是同一个 shim，按 argv[0] 分流成 `exec bash $GRADLE_HOME/bin/gradle` |
 | 离线 AGP | `m2agp.part{1,2}.zip` + `m2.zip` → `files/m2`（AGP 8.7.2、工具链 31.7.2、r8 8.13.17、androidx）；`$GRADLE_USER_HOME/init.d` 自动挂载 |
+| Git | Termux 官方 `git` 2.56.1：`libgit.so` + `libgit_remote_http.so`（自带 `libcurl` / `openssl 4` / `libssh2`），`https://`、`git://`、本地路径都能拉；面板解析 `--porcelain=v1 -z` |
 | 文件树 | `ui/FileTreeView`：把树拍平成带 depth 的 List 交给 ListView；**每一行是一个 View，箭头/图标/文件名画在同一块画布上**，所有 y 由同一个 `cy` 推出，基线用 `cy - (ascent+descent)/2`，不会出现图标与文字差 1~2dp |
 | 设备存储 | `Storage` + `MANAGE_EXTERNAL_STORAGE`：`/sdcard/TermIDE` 工作区，示例工程复制一份过去；`~/sdcard`、`~/workspace` 两条软链，终端里直接 `cd ~/sdcard` |
 | 编辑器 | `ui/CodeEditor`：左边独立的 Gutter View 画行号，右边 EditText 软换行；`ui/SyntaxHighlighter` 是手写的顺序扫描器，防抖 180 ms 整篇重着色 |
@@ -304,8 +305,17 @@ $PREFIX/bin/git -C <repo> -c core.quotepath=false -c safe.directory=* status --p
   "detected dubious ownership" 直接罢工。
 - `GIT_TERMINAL_PROMPT=0` + `GIT_ASKPASS=echo`：没有终端可问，任何凭据交互都立刻失败，
   不能把 UI 卡住。
-- 这个 git 是 **NO_CURL** 编的：`https://` 的远程拉不动，`git://` 和本地路径可以。
-  面板里只做「设置 origin」，push/pull 请到终端里做（那里有完整的报错）。
+- 这个 git 是 **Termux 官方包**（2.56.1）：`libgit.so` 是主程序，`bin/git` 和
+  `libexec/git-core/git-*` 那一百多个辅助命令全是软链；https 由同包的
+  `git-remote-http`（打成 `libgit_remote_http.so`）负责，它自带 `libcurl` + `openssl 4`
+  （`libcrypto.so.4` / `libssl.so.4` / `libnghttp2` / `libnghttp3` / `libngtcp2` /
+  `libssh2` / `libzstd` / `liblzma`），所以 `git clone https://…`、`git push` 都能直接用。
+  证书走 `CURL_CA_BUNDLE=$PREFIX/etc/cert.pem`，exec 路径走
+  `GIT_EXEC_PATH=$PREFIX/libexec/git-core`（`Bootstrap.stepEnv()` 里设的）。
+- 面板本身只做本地操作 + 「设置 origin」；私有仓库的账号密码/token 在终端里第一次
+  `git clone` 时输入，面板读到的是同一个仓库。
+- `tools/check_apk.py` 会顺带校验 APK 里每个 `.so` 的 `DT_NEEDED` 是否都能落到
+  包里或 exec-map 的软链上 —— 少带一个依赖库，CI 直接红，不会等到装上才闪退。
 - `-c user.name/user.email` 每次都从 SharedPreferences 带进去（默认 `TermIDE`），
   否则新机器上 `git commit` 会直接失败。
 

@@ -16,10 +16,12 @@ import java.util.concurrent.TimeUnit;
  *
  * 为什么不是 JGit：这个 App 的构建链是「零第三方依赖 + 手机上离线 gradle」，
  * 多一个 jar 就要往 m2.zip 里塞一份闭包，还会和 Android 的 java.nio 打架。
- * 而用户态里本来就带着 Termux 编的 git（libgit.so），功能完整、行为和桌面一致，
+ * 而用户态里本来就带着 Termux 官方的 git 包（libgit.so），功能完整、行为和桌面一致，
  * 解析它的 --porcelain 输出比自己去实现 pack/index 靠谱得多。
  *
- * 注意：这个 git 是 NO_CURL 编的，https:// 的远程用不了（git:// 和本地路径可以）。
+ * https:// 走的是同一个包里自带的 git-remote-http（libgit_remote_http.so）——
+ * 它自带 libcurl + openssl 4，所以 clone/push 直接能用；exec 路径靠
+ * Bootstrap 里的 GIT_EXEC_PATH 指到 $PREFIX/libexec/git-core。
  */
 public final class GitRunner {
 

@@ -685,8 +685,9 @@ public final class GitPanel extends LinearLayout {
                 et.setText(cur);
                 new AlertDialog.Builder(getContext())
                         .setTitle("远程 origin")
-                        .setMessage("内置的 git 是 NO_CURL 编的，https:// 拉不动；"
-                                + "git:// 和本地路径可以。推送/拉取建议在终端里做。")
+                        .setMessage("支持 https://、git:// 和本地路径。"
+                                + "私有仓库的账号密码（或 token）请在终端里 git clone 时输入一次，"
+                                + "面板只负责记 origin。")
                         .setView(et)
                         .setPositiveButton("保存", (d, w) -> {
                             String url = et.getText().toString().trim();

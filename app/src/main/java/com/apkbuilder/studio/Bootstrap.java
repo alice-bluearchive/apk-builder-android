@@ -798,6 +798,15 @@ public final class Bootstrap {
         env.put("TERM", "xterm-256color");
         env.put("COLORTERM", "truecolor");
         env.put("EXTERNAL_STORAGE", Storage.externalRoot().getAbsolutePath());
+
+        /*
+         * git 是 Termux 官方的包（含 git-remote-http + libcurl + openssl 4），
+         * 它把 exec 路径编译死成了 Termux 的 /data/data/com.termux/...，
+         * 在这里对不上，必须用 GIT_EXEC_PATH 指到我们软链出来的 libexec/git-core，
+         * 否则 git clone https:// 找不到 git-remote-https，只会报
+         * "git: 'remote-https' is not a git command"。
+         */
+        env.put("GIT_EXEC_PATH", sp + "/libexec/git-core");
         env.put("TERMIDE_WORKSPACE", workspace.getAbsolutePath());
         env.put("TERMINFO_DIRS", sp + "/share/terminfo");
         env.put("SSL_CERT_FILE", sp + "/etc/cert.pem");
