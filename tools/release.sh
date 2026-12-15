@@ -79,5 +79,5 @@ git push origin "refs/tags/$TAG"
 echo
 echo "推完了。Actions 会跑约 3~4 分钟，然后新建 Release："
 REPO_URL="$(git config --get remote.origin.url)"
-REPO_SLUG="$(printf '%s' "$REPO_URL" | sed -E 's#.*[:/]([^/]+)/([^/]+?)(\.git)?$#\1/\2#')"
+REPO_SLUG="$(printf '%s' "$REPO_URL" | sed -E 's#\.git$##' | sed -E 's#.*[:/]([^/]+/[^/]+)$#\1#')"
 echo "  https://github.com/$REPO_SLUG/releases/tag/$TAG"
