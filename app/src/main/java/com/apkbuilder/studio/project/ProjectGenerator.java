@@ -196,11 +196,24 @@ public final class ProjectGenerator {
     }
 
     private static String stringsXml(String name) {
-        String n = xml(name);
+        String n = androidString(name);
         return "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
                 + "<resources>\n"
                 + "    <string name=\"app_name\">" + n + "</string>\n"
                 + "</resources>\n";
+    }
+
+    /**
+     * Android 字符串资源（strings.xml）的转义：单引号、双引号、反斜杠要写成 \' \" \\ ，
+     * 否则 aapt2 直接报 "unescaped apostrophe in string"；&amp; &lt; &gt; 按 XML 转义。
+     */
+    private static String androidString(String s) {
+        String t = s.replace("\\", "\\\\")
+                .replace("'", "\\'")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "");
+        return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     private static String manifestXml(String style, String template) {
@@ -559,11 +572,6 @@ public final class ProjectGenerator {
 
     private static String argb(int color) {
         return String.format("#%08X", color);
-    }
-
-    private static String xml(String s) {
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                .replace("\"", "&quot;").replace("'", "&apos;");
     }
 
     private static String groovy(String s) {
