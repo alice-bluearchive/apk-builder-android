@@ -90,7 +90,7 @@ public final class NewProjectActivity extends Activity {
         root.setBackgroundColor(Theme.BG);
 
         root.addView(buildTopBar(), lp(MP, dp(52)));
-        root.addView(divider(Theme.LINE));
+        root.addView(divider(Theme.LINE), lp(MP, 1));
 
         ScrollView sv = new ScrollView(this);
         sv.setVerticalScrollBarEnabled(false);
@@ -269,7 +269,7 @@ public final class NewProjectActivity extends Activity {
         sv.addView(content, new FrameLayout.LayoutParams(MP, WC));
         root.addView(sv, new LinearLayout.LayoutParams(MP, 0, 1f));
 
-        root.addView(divider(Theme.LINE));
+        root.addView(divider(Theme.LINE), lp(MP, 1));
         root.addView(buildBottomBar(), lp(MP, WC));
         setContentView(root);
         applyInsets(root);
@@ -630,6 +630,12 @@ public final class NewProjectActivity extends Activity {
         return t;
     }
 
+    /**
+     * 分隔线 View 必须带固定高度（1px）。
+     * 注意：竖直 LinearLayout 给「没有自己 onMeasure 的 View」的默认规格是 AT_MOST + WRAP_CONTENT，
+     * 而 View.getDefaultSize() 对 AT_MOST 会直接取满整个可用高度 —— 不写高度的话，
+     * 一条分隔线会把 ScrollView 挤成 0 高、底部栏顶出屏幕（真机踩过）。
+     */
     private View divider(int color) {
         View v = new View(this);
         v.setBackgroundColor(color);
