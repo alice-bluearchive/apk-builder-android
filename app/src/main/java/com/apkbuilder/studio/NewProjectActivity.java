@@ -81,8 +81,8 @@ public final class NewProjectActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(Theme.SURFACE);
-        getWindow().setNavigationBarColor(Theme.SURFACE);
+        getWindow().setStatusBarColor(Theme.BG);
+        getWindow().setNavigationBarColor(Theme.BG);
         base = ProjectStore.defaultBase(this);
 
         LinearLayout root = new LinearLayout(this);

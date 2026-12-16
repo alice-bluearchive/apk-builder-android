@@ -160,9 +160,11 @@ public final class ProjectListActivity extends Activity {
         titles.setOrientation(LinearLayout.VERTICAL);
         TextView t1 = new TextView(this);
         t1.setText("APK Builder Studio");
-        t1.setTextSize(19f);
+        t1.setTextSize(18f);
         t1.setTypeface(Typeface.DEFAULT_BOLD);
         t1.setTextColor(Theme.TEXT);
+        t1.setSingleLine(true);
+        t1.setEllipsize(TextUtils.TruncateAt.END);
         titles.addView(t1);
 
         TextView t2 = new TextView(this);
