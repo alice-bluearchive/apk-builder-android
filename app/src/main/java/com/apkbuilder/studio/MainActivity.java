@@ -3,6 +3,7 @@ package com.apkbuilder.studio;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
@@ -76,6 +77,12 @@ public final class MainActivity extends Activity {
 
     private static final int MP = ViewGroup.LayoutParams.MATCH_PARENT;
     private static final int WC = ViewGroup.LayoutParams.WRAP_CONTENT;
+
+    /** 从项目列表进来时带的参数：工程目录绝对路径 */
+    public static final String EXTRA_PROJECT = "com.apkbuilder.studio.PROJECT";
+
+    /** 当前打开的工程（项目列表 / 新建向导传进来）；为空时退回旧的「按当前文件猜工程」逻辑 */
+    private File openedProject;
 
     /* ---------------- 终端 ---------------- */
     private TerminalEmulator emu;
@@ -196,6 +203,12 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        String pp = getIntent() == null ? null : getIntent().getStringExtra(EXTRA_PROJECT);
+        if (pp != null && !pp.isEmpty()) {
+            File f = new File(pp);
+            if (f.isDirectory()) openedProject = f;
+        }
 
         emu = new TerminalEmulator(24, 80);
         term = new TerminalView(this);
@@ -379,7 +392,7 @@ public final class MainActivity extends Activity {
         nameBox.setOnClickListener(v -> openDrawer());
 
         projectTitle = new TextView(this);
-        projectTitle.setText("APK Builder Studio");
+        projectTitle.setText(openedProject != null ? openedProject.getName() : "APK Builder Studio");
         projectTitle.setTextSize(13f);
         projectTitle.setTextColor(Theme.TEXT);
         projectTitle.setSingleLine(true);
@@ -717,15 +730,22 @@ public final class MainActivity extends Activity {
         box.addView(logo, llp);
 
         TextView title = new TextView(this);
-        title.setText("APK Builder Studio");
+        if (openedProject != null) {
+            title.setText(openedProject.getName());
+        } else {
+            title.setText("APK Builder Studio");
+        }
         title.setTextSize(18f);
         title.setTextColor(Theme.TEXT);
         box.addView(title);
 
         TextView sub = new TextView(this);
-        sub.setText("Android 终端 IDE");
+        sub.setText(openedProject != null ? shortPath(openedProject) : "Android 终端 IDE");
         sub.setTextSize(12f);
         sub.setTextColor(Theme.TEXT_DIM);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        sub.setMaxWidth(dp(300));
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(WC, WC);
         slp.topMargin = dp(5);
         box.addView(sub, slp);
@@ -746,43 +766,56 @@ public final class MainActivity extends Activity {
         blp.topMargin = dp(26);
         box.addView(btns, blp);
 
-        btns.addView(welcomeBtn("打开 Project", v -> openDrawer()));
-        btns.addView(welcomeBtn("设备存储", v -> {
-            if (!Storage.hasAccess(this)) {
-                requestStorageAccess();
-                return;
-            }
-            openDrawer();
-            tree.setRoot(bootstrap != null ? bootstrap.getWorkspace() : Storage.workspace());
-        }));
-        btns.addView(welcomeBtn("新建文件", v -> {
+        btns.addView(welcomeBtn("构建项目", true, v -> runBuild()));
+        btns.addView(welcomeBtn("打开 Project", false, v -> openDrawer()));
+
+        LinearLayout btns2 = new LinearLayout(this);
+        btns2.setOrientation(LinearLayout.HORIZONTAL);
+        btns2.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams blp2 = new LinearLayout.LayoutParams(WC, WC);
+        blp2.topMargin = dp(10);
+        box.addView(btns2, blp2);
+
+        btns2.addView(welcomeBtn("新建文件", false, v -> {
             File home = bootstrap != null ? bootstrap.getHome() : new File(getFilesDir(), "home");
             showNewDialog(home);
         }));
-        btns.addView(welcomeBtn("构建 hello", v -> runBuild()));
+        btns2.addView(welcomeBtn("项目列表", false, v -> backToProjects()));
 
         return box;
     }
 
-    private View welcomeBtn(String text, View.OnClickListener l) {
+    private View welcomeBtn(String text, boolean primary, View.OnClickListener l) {
         TextView b = new TextView(this);
         b.setText(text);
         b.setTextSize(11.5f);
-        b.setTextColor(Theme.TEXT_DIM);
+        b.setTextColor(primary ? 0xFFFFFFFF : Theme.TEXT_DIM);
+        if (primary) b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setGravity(Gravity.CENTER);
-        b.setPadding(dp(13), dp(8), dp(13), dp(8));
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
 
         GradientDrawable d = new GradientDrawable();
-        d.setColor(Theme.SURFACE);
+        d.setColor(primary ? Theme.ACCENT : Theme.SURFACE);
         d.setCornerRadius(Theme.dpf(this, 6));
-        d.setStroke(dp(1), Theme.LINE);
+        if (!primary) d.setStroke(dp(1), Theme.LINE);
         b.setBackground(d);
         b.setOnClickListener(l);
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WC, WC);
-        lp.rightMargin = dp(8);
+        lp.leftMargin = dp(4);
+        lp.rightMargin = dp(4);
         b.setLayoutParams(lp);
         return b;
+    }
+
+    /** 欢迎页上显示的工程路径：在 HOME 下面用 ~ 开头，太长就保留末尾两段 */
+    private String shortPath(File dir) {
+        String full = relPath(dir);
+        String[] parts = full.split("/");
+        if (parts.length > 4) {
+            return "…/" + parts[parts.length - 2] + "/" + parts[parts.length - 1];
+        }
+        return full;
     }
 
     private LinearLayout buildStatusBar() {
@@ -900,9 +933,12 @@ public final class MainActivity extends Activity {
         File home = bootstrap != null ? bootstrap.getHome() : new File(getFilesDir(), "home");
         File ws = bootstrap != null ? bootstrap.getWorkspace() : Storage.workspace();
         tree.setRoots(home, Storage.externalRoot(), ws);
-        /* 根目录由用户选择，不要每次打开抽屉都强行切回 ~ */
-        if (tree.getRoot() == null) tree.setRoot(home);
-        else tree.refresh();
+        /* 根目录由用户选择，不要每次打开抽屉都强行切回 ~；刚打开工程就先落在工程目录 */
+        if (tree.getRoot() == null) {
+            tree.setRoot(openedProject != null ? openedProject : home);
+        } else {
+            tree.refresh();
+        }
 
         Tab t = currentTab();
         if (t != null) tree.reveal(t.file);
@@ -1325,8 +1361,9 @@ public final class MainActivity extends Activity {
         showIme();
     }
 
-    /** 当前文件所在工程；没有就退回内置示例 */
+    /** 当前打开的工程；没有就从当前文件往上找，再退回内置示例 */
     private File projectRoot() {
+        if (openedProject != null && openedProject.isDirectory()) return openedProject;
         Tab t = currentTab();
         File start = null;
         if (t != null && t.file != null) {
@@ -1557,6 +1594,7 @@ public final class MainActivity extends Activity {
         final List<String> labels = new ArrayList<>();
         final List<Runnable> actions = new ArrayList<>();
 
+        addMenu(labels, actions, "项目列表", this::backToProjects);
         addMenu(labels, actions, "设备存储 / 存储权限", this::requestStorageAccess);
         addMenu(labels, actions, "新建文件", () -> {
             File home = bootstrap != null ? bootstrap.getHome() : new File(getFilesDir(), "home");
@@ -1575,7 +1613,7 @@ public final class MainActivity extends Activity {
         addMenu(labels, actions, "新建会话", this::newSession);
         addMenu(labels, actions, "终止会话", this::terminateSession);
         addMenu(labels, actions, "关闭终端面板", () -> setTwState(TW_COLLAPSED));
-        addMenu(labels, actions, "退出", this::finish);
+        addMenu(labels, actions, openedProject != null ? "关闭工程" : "退出", this::finish);
 
         /* 扩展注册的命令排在最后，前缀一个小点区分开 */
         if (ext != null) {
@@ -1645,6 +1683,19 @@ public final class MainActivity extends Activity {
     }
 
     // ============================================================ 杂项
+
+    /** 关闭当前工程回到项目列表；终端会话一并收掉，避免后台留着一个 bash */
+    private void backToProjects() {
+        if (session != null) {
+            session.hangup();
+            session.close();
+            session = null;
+        }
+        Intent i = new Intent(this, ProjectListActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        startActivity(i);
+        finish();
+    }
 
     private String relPath(File f) {
         if (f == null) return "";
@@ -1742,6 +1793,11 @@ public final class MainActivity extends Activity {
         }
         if (current >= 0) {
             closeTab(current);
+            return;
+        }
+        /* 从项目列表 / 新建向导进来的：根界面再按返回就是回项目列表，而不是退出 App */
+        if (openedProject != null) {
+            backToProjects();
             return;
         }
 

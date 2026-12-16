@@ -6,21 +6,17 @@
 > 原名 TermIDE，v1.3 起包名改为 `com.apkbuilder.studio`、应用名改为 **APK Builder Studio**。
 > 代码目录、仓库名还留着 TermIde 的叫法，指的都是同一个东西。
 
-**当前版本 v1.7**：Android Studio 风格界面（New UI 配色）、设备存储工作区、Git 工具窗口、
-扩展系统；离线 Gradle 构建链路在真机上跑通（AGP 8.7.2 / Gradle 8.11.1 / JDK 17 / SDK 35）。
+**当前版本 v1.8**：启动进项目列表（Android Studio Welcome 风格），首次启动在进度页后台解压工具链；
+新建项目向导支持 4 种项目类型与 16 色主题色并实时预览；Android Studio 风格界面（New UI 配色）、
+设备存储工作区、Git 工具窗口、扩展系统；离线 Gradle 构建链路在真机上跑通
+（AGP 8.7.2 / Gradle 8.11.1 / JDK 17 / SDK 35）。
 
 ## 下载
 
-→ **[最新版 v1.6](https://github.com/alice-bluearchive/apk-builder-android/releases/latest)**（`apk-builder-studio-1.6-debug.apk`，约 328 MB）
+→ **[最新版](https://github.com/alice-bluearchive/apk-builder-android/releases/latest)**（`apk-builder-studio-<版本>-debug.apk`，约 330 MB）
 
-装到 Android 7.0（API 24）以上的 arm64 设备。首次启动会解压约 350 MB 工具链，之后秒开。
-
-下完可以对一下校验值（和附件 `SHA256SUMS.txt` 一致）：
-
-```sh
-sha256sum apk-builder-studio-1.6-debug.apk
-# 1e6f7c1330954d67cf8e1b63ef2495d1f5d2693460c21ea51dfe843ff5e4537d
-```
+装到 Android 7.0（API 24）以上的 arm64 设备。首次启动会显示解压进度（约 350 MB 工具链），完成后自动进入项目列表，之后秒开。
+附件里的 `SHA256SUMS.txt` 可以校验下载的包（注意：**每次 CI 编出的哈希都不同**，同一个版本号重建也会变，别拿哈希判断版本，以包内 `versionName` 为准）。
 
 Release 里的 APK 由 GitHub Actions 编出来：仓库只存源码，JDK / Gradle / SDK / 离线 Maven
 仓库这 340 MB 的资产在 CI 里现取现打，见下面的「构建」。
@@ -93,11 +89,36 @@ CI 在发版前会替你把三件事验一遍，任何一件不过就直接红�
 - **Project 面板**：从工具条右侧滑出（不是屏幕边缘），行内「展开箭头 + 类型图标 + 文件名」，
   选中行铺深蓝底；点标题栏的路径可以切换根目录（`~` / `/sdcard` / `/sdcard/TermIDE` / 手输），
   上次用的根会记住
-- **欢迎页**：没有打开文件时显示，带「打开 Project / 新建文件 / 构建 hello」三个入口
-- **▶ 构建**：从当前文件向上找 `settings.gradle` 定位工程根，展开终端执行
+- **欢迎页**：没有打开文件时显示工程名与路径，带「构建项目 / 打开 Project / 新建文件 / 项目列表」入口
+- **▶ 构建**：直接构建从项目列表打开的那个工程，展开终端执行
   `cd <工程> && gradle assembleDebug`
+- **返回键**：先关当前标签，标签都关了再按一次回到项目列表（不再直接退出 App）
 - **编辑器**：行号、当前行高亮、Darcula 语法着色、软换行、`Ctrl+S` 保存、2 MB 上限
 - **⋯ 菜单**：新建 / 保存 / 全部保存 / 清屏 / Ctrl-C / 字号 / 重启会话
+
+## 项目列表与新建向导（v1.8）
+
+**启动页就是项目列表**（`ProjectListActivity`），流程照 Android Studio 的 Welcome 屏：
+
+- 第一次安装：先显示「正在准备构建环境」进度页，在后台线程里解压 Termux 用户态 / JDK 17 /
+  SDK / Gradle / 离线 Maven 仓库，带总进度条、当前步骤和最近日志；解完自动切到项目列表。
+  之后再启动会先做一次静态检查（版本标记 + 哨兵文件，`Bootstrap.isReady()`），就绪就直接进列表。
+- 项目列表扫描三处：`/sdcard/TermIDE`、应用私有 `files/projects`（未授权存储时新项目的落点）、
+  `files/home`（内置示例 `hello`）。按最近打开时间排序，每张卡片带迷你手机示意图
+  （`ui/ProjectPreviewView`，模板 + 主题色）、类型标签和包名。
+- 「新建项目」进向导（`NewProjectActivity`）：
+  - **项目类型**：空活动 / 计数器 / 登录页 / 空白工程，四种都只用 framework API，离线仓库必编过；
+  - **主题色**：16 色色板（`Templates.COLORS`），选中后模板卡片和右侧大预览实时变色；
+  - 项目名改了会自动推包名（`My Application` → `com.example.myapplication`），也可以手改；
+  - 保存位置跟着名字走，打印完整路径；没授权存储时提示并一键跳转授权，工程先落到私有目录。
+- 创建时在后台线程生成一整套 Gradle 工程：`settings.gradle`、`app/build.gradle`（AGP 8.7.2 /
+  compileSdk 35 / buildTools 34.0.0 / source 17）、Manifest、`colors.xml`（colorPrimary /
+  colorPrimaryDark / colorAccent / colorOnPrimary / colorSurface 由主题色算出）、`themes.xml`
+  （`android:Theme.Material.Light.NoActionBar` 挂主题色）、用主题色画的向量启动图标 `ic_launcher.xml`、
+  对应模板的 `MainActivity.java`，以及 `.termide/project.json`（名称 / 包名 / 模板 / 主题色，
+  列表页据此显示类型和颜色）。生成完直接进编辑器。
+- `tools/check_apk.py` 与发版校验不变；项目元数据缺失的老工程（如 `hello`）会退化成
+  「已有工程」，从 `colors.xml` 读主色、从 `build.gradle` 读包名。
 
 ## 它做了什么
 
@@ -223,11 +244,18 @@ app/src/main/cpp/pty.c           伪终端 JNI
 app/src/main/cpp/java_shim.c     JVM 启动器（java / javac / gradle / jlink 入口）
 app/src/main/java/com/apkbuilder/studio/
   MainActivity.java              IDE 外壳（工具栏 + 工具条 + 标签 + 工具窗口 + 状态栏）
+  ProjectListActivity.java       启动页 / 项目列表（首次启动的解压进度页也在这里）
+  NewProjectActivity.java        新建项目向导（项目类型 + 主题色 + 预览）
+  project/Templates.java         项目类型与 16 色主题色板、配色换算
+  project/ProjectGenerator.java  按模板 + 主题色生成整套 Gradle 工程
+  project/ProjectStore.java      项目扫描、元数据读取、最近打开记录
+  project/ProjectInfo.java       项目列表条目模型
   Bootstrap.java                 解压资产、建软链、写 Gradle 配置、注入环境变量
   Storage.java                   设备存储访问（MANAGE_EXTERNAL_STORAGE）
   Fs.java                        解压 / 软链 / 递归删除 / 复制目录
   ui/Theme.java                  配色与尺寸常量
   ui/ToolIcon.java               手绘线框图标
+  ui/ProjectPreviewView.java     迷你手机预览（模板 + 主题色）
   ui/FileTypeBadge.java          文件类型小方块
   ui/TabBar.java                 编辑器标签栏
   ui/FileTreeView.java           Project 面板（拍平的树）
@@ -259,7 +287,7 @@ cd ~ && gradle -v                       # 先确认 Gradle 能起来
 cd ~/hello && gradle assembleDebug      # 见下：内置示例工程
 ```
 
-首次启动会在终端里打进度条，解压约 350 MB，之后不再重复。
+首次启动会在项目列表页显示解压进度，解压约 350 MB 工具链，之后不再重复。
 
 ## 已知限制（留给下一阶段）
 

@@ -71,6 +71,38 @@ public final class Bootstrap {
 
     public interface Progress {
         void line(String text);
+
+        /**
+         * 0..100 的总进度，给项目列表页的进度条用。label 是当前正在做的事（中文）。
+         * 默认空实现：只关心日志的调用方（终端）不用管它。
+         */
+        default void progress(int percent, String label) {
+        }
+    }
+
+    private static void report(Progress p, int percent, String label) {
+        if (p == null) return;
+        p.progress(Math.max(0, Math.min(100, percent)), label);
+    }
+
+    /** 工具链是不是已经全部解压好了 —— 项目列表页用它决定「直接进列表」还是「先显示解压进度」 */
+    public static boolean isReady(Context context) {
+        File files = context.getFilesDir();
+        File prefix = new File(files, "usr");
+        File jre = new File(files, "jre");
+        File sdk = new File(files, "sdk");
+        File gradle = new File(new File(files, "gradle"), GRADLE_DIR);
+        File m2 = new File(files, "m2");
+        return USR_VERSION.equals(readText(new File(files, ".usr-ver")).trim())
+                && new File(prefix, "bin/bash").exists()
+                && new File(jre, "lib/modules").isFile()
+                && SDK_VERSION.equals(readText(new File(files, ".sdk-ver")).trim())
+                && new File(sdk, "platforms/android-35/android.jar").isFile()
+                && new File(sdk, "platforms/android-35/core-for-system-modules.jar").isFile()
+                && new File(gradle, "bin/gradle").isFile()
+                && new File(gradle, "lib/gradle-launcher-8.11.1.jar").isFile()
+                && M2_VERSION.equals(readText(new File(files, ".m2-ver")).trim())
+                && firstMissing(m2, M2_SENTINELS) == null;
     }
 
     private final Context ctx;
@@ -150,17 +182,21 @@ public final class Bootstrap {
     public String run(Progress p) {
         try {
             ensureDirs();
+            report(p, 1, "检查工具链");
             stepUserland(p);
             stepJre(p);
             stepSdk(p);
             stepGradle(p);
             stepRepos(p);
+            report(p, 89, "链接可执行文件");
             stepLinks(p);
+            report(p, 93, "写入 Gradle 配置");
             stepGradleConfig(p);
             stepSample(p);
             stepExternal(p);
             stepEnv();
             stepBashrc();
+            report(p, 100, "环境就绪");
             p.line("");
             p.line("\u001b[38;5;114m✓\u001b[0m 就绪：bash · git · java · javac · gradle · aapt2");
             return null;
@@ -198,10 +234,12 @@ public final class Bootstrap {
 
         if (needExtract) {
             p.line("› 解压 Termux 用户态…");
+            report(p, 2, "解压 Termux 用户态");
             Fs.deleteTree(prefix);
             final int[] lastPct = {-1};
             int n = Fs.unzip(ctx.getAssets().open("termux.zip"), files, (name, count, bytes) -> {
-                int pct = count * 100 / 42;
+                int pct = Math.min(100, count * 100 / 42);
+                report(p, 2 + pct * 3 / 100, "解压 Termux 用户态");
                 if (pct / 20 != lastPct[0] / 20) {
                     lastPct[0] = pct;
                     p.line("   " + count + "/42");
@@ -210,6 +248,7 @@ public final class Bootstrap {
             writeText(verFile, USR_VERSION);
             Log.i(TAG, "userland extracted: " + n + " entries");
         }
+        report(p, 5, "Termux 用户态就绪");
     }
 
     // ---------------- JDK ----------------
@@ -218,6 +257,7 @@ public final class Bootstrap {
         File modules = new File(jre, "lib/modules");
         if (!modules.isFile()) {
             p.line("› 解压 JDK 17（约 57 MB，首次稍慢）…");
+            report(p, 5, "解压 JDK 17");
             Fs.deleteTree(jre);
             //noinspection ResultOfMethodCallIgnored
             jre.mkdirs();
@@ -227,10 +267,13 @@ public final class Bootstrap {
                     lastReport[0] = bytes;
                     p.line("   " + (bytes / 1024 / 1024) + " MB");
                 }
+                int add = (int) Math.min(13, bytes * 13 / (149L * 1024 * 1024));
+                report(p, 5 + add, "解压 JDK 17");
             });
         }
         chmodExec(new File(jre, "bin"));
         copyAsset("aptools.jar", new File(jre, "lib/aptools.jar"));
+        report(p, 18, "JDK 17 就绪");
     }
 
     /** javac 的入口（JavacMain）：jdk.compiler 的编译器不导出给 unnamed module，只能靠 ToolProvider 拉 */
@@ -266,12 +309,14 @@ public final class Bootstrap {
         boolean ok = jar.isFile() && core.isFile() && SDK_VERSION.equals(readText(verFile).trim());
         if (!ok) {
             p.line("› 解压 Android SDK 骨架…");
+            report(p, 18, "解压 Android SDK");
             Fs.deleteTree(sdk);
             //noinspection ResultOfMethodCallIgnored
             sdk.mkdirs();
             Fs.unzip(ctx.getAssets().open("sdk.zip"), sdk, null);
             writeText(verFile, SDK_VERSION);
         }
+        report(p, 22, "Android SDK 就绪");
     }
 
     private void chmodExec(File dir) {
@@ -302,18 +347,22 @@ public final class Bootstrap {
          */
         if (new File(gradleHome, "bin/gradle").isFile()
                 && new File(gradleHome, "lib/gradle-launcher-8.11.1.jar").isFile()) {
+            report(p, 48, "Gradle 8.11.1 就绪");
             return;
         }
 
         requireSpace(320, "Gradle");
         p.line("› 解压 Gradle 8.11.1（约 146 MB，首次稍慢）…");
+        report(p, 22, "解压 Gradle 8.11.1");
         File root = new File(files, "gradle");
         Fs.deleteTree(root);
         //noinspection ResultOfMethodCallIgnored
         root.mkdirs();
+        long[] total = {0};
         for (String part : GRADLE_PARTS) {
-            unzipAsset(part, root, p);
+            unzipAsset(part, root, p, 22, 26, 144L * 1024 * 1024, total, "解压 Gradle 8.11.1");
         }
+        report(p, 48, "Gradle 8.11.1 就绪");
     }
 
     /**
@@ -328,7 +377,10 @@ public final class Bootstrap {
 
         if (M2_VERSION.equals(have)) {
             String gone = firstMissing(m2, M2_SENTINELS);
-            if (gone == null) return;
+            if (gone == null) {
+                report(p, 86, "离线仓库就绪");
+                return;
+            }
             Log.w(TAG, "m2 incomplete, missing " + gone);
         } else if (have.isEmpty()) {
             /*
@@ -337,12 +389,14 @@ public final class Bootstrap {
              */
             if (firstMissing(m2, M2_SENTINELS) == null) {
                 writeText(verFile, M2_VERSION);
+                report(p, 86, "离线仓库就绪");
                 return;
             }
         }
 
         requireSpace(200, "离线仓库");
         p.line("› 解压离线 Maven 仓库（AGP + androidx，约 143 MB）…");
+        report(p, 49, "解压离线 Maven 仓库");
 
         /*
          * 先解到 m2.tmp，验完再整体改名。直接往 m2 里解的话，中途被杀会留下
@@ -354,8 +408,9 @@ public final class Bootstrap {
         Fs.deleteTree(m2);
         //noinspection ResultOfMethodCallIgnored
         tmpDir.mkdirs();
+        long[] total = {0};
         for (String part : M2_PARTS) {
-            unzipAsset(part, tmpDir, p);
+            unzipAsset(part, tmpDir, p, 49, 37, 125L * 1024 * 1024, total, "解压离线 Maven 仓库");
         }
 
         String missing = firstMissing(tmpDir, M2_SENTINELS);
@@ -370,6 +425,7 @@ public final class Bootstrap {
             throw new IOException("离线仓库改名失败：" + m2.getAbsolutePath());
         }
         writeText(verFile, M2_VERSION);
+        report(p, 86, "离线仓库就绪");
     }
 
     /** 返回第一个缺失的哨兵（相对路径），全在就返回 null */
@@ -380,13 +436,23 @@ public final class Bootstrap {
         return null;
     }
 
-    private void unzipAsset(String asset, File dest, Progress p) throws IOException {
+    /**
+     * 解压一个分卷，同时把「已解出字节数」换算成总进度。
+     * total 是跨分卷累加的已解字节数；expectBytes 是整组资产解压后的大致体积。
+     */
+    private void unzipAsset(String asset, File dest, Progress p, int basePct, int spanPct,
+                            long expectBytes, long[] total, String label) throws IOException {
         final long[] last = {0};
+        final long start = total[0];
         Fs.unzip(ctx.getAssets().open(asset), dest, (name, files, bytes) -> {
             if (bytes - last[0] >= 24L * 1024 * 1024) {
                 last[0] = bytes;
                 p.line("   " + (bytes / 1024 / 1024) + " MB");
             }
+            long sum = start + bytes;
+            total[0] = sum;
+            int add = (int) Math.min(spanPct, sum * spanPct / expectBytes);
+            report(p, basePct + add, label);
         });
     }
 
