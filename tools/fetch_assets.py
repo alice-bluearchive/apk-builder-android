@@ -549,6 +549,10 @@ android {
 # 塞进上面那个工程一起 assembleDebug 会撞上 kotlin-stdlib 的重复类检查 ——
 # 那是打包阶段的事，跟「离线仓库里有没有这些 jar」无关。
 M2SEED_DEPS_APP = M2SEED_APP + """
+val seedExtra = configurations.create("seedExtra")
+seedExtra.isCanBeResolved = true
+seedExtra.isCanBeConsumed = false
+
 dependencies {
     // 版本跟之前那份离线仓库对齐：手机上常见的这几坨都得能在离线状态下解析，
     // 少一个，用户在 App 里写个带 Material / 图片加载的工程就会卡在依赖解析上。
@@ -562,12 +566,20 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.10.1")
     implementation("com.google.code.gson:gson:2.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // kotlin-reflect 1.9.20：sdk-common 31.7.2 直接依赖它。上面那堆 androidx 依赖会把
+    // debugRuntimeClasspath 里的 kotlin-reflect 顶到 2.0.21，Gradle 缓存里就只剩 2.0.21；
+    // 但纯 Java 工程（比如内置示例 hello，不带任何 androidx）解析时只会要 1.9.20，
+    // 离线仓库里没有它就直接 "Could not find org.jetbrains.kotlin:kotlin-reflect:1.9.20"。
+    // 所以单独建一个配置把 1.9.20 原样拉下来，保证离线仓库两个版本都有。
+    add("seedExtra", "org.jetbrains.kotlin:kotlin-reflect:1.9.20")
 }
 
 tasks.register("seedDeps") {
     doLast {
         val files = configurations.getByName("debugRuntimeClasspath").files
-        println("seedDeps: " + files.size + " 个文件")
+        val extra = configurations.getByName("seedExtra").files
+        println("seedDeps: " + files.size + " 个文件, extra " + extra.size + " 个")
     }
 }
 """

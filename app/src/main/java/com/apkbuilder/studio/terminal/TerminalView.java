@@ -51,6 +51,8 @@ public final class TerminalView extends View {
     private int cols = 80;
 
     private int scrollOffset;      // 0 = 贴着底（实时），>0 = 往回翻了几行
+    /** 拖动时攒下的像素，够一格才翻一行（GestureDetector 每次回调的 dy 可能远小于一行高） */
+    private float scrollAccum;
     private boolean blinkOn = true;
     private long lastBlink;
 
@@ -92,7 +94,10 @@ public final class TerminalView extends View {
 
             @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
-                scrollByPixels(dy);
+                /* GestureDetector 的 dy = 上次焦点 Y - 本次焦点 Y：手指往上推为正。
+                 * 终端的历史在「上面」，所以手指往下拉（dy < 0）应该翻出更早的内容 ——
+                 * 也就是 scrollOffset 变大，方向与 dy 相反。 */
+                scrollByPixels(-dy);
                 return true;
             }
         });
@@ -214,6 +219,7 @@ public final class TerminalView extends View {
             rows = newRows;
             /* 行数/列数一变，旧的历史偏移就对不上新网格了，直接回到底部 */
             scrollOffset = 0;
+            scrollAccum = 0f;
             emu.resize(rows, cols);
             if (callbacks != null) callbacks.onResize(rows, cols);
         }
@@ -238,19 +244,36 @@ public final class TerminalView extends View {
         return cols;
     }
 
+    /**
+     * 按「内容跟随手指」的方向滚动：dy 为正 = 想看更早的历史（scrollOffset 增大）。
+     * 像素先累加再换算成行，慢速拖动也不会一格都翻不动。
+     */
     private void scrollByPixels(float dy) {
         if (emu == null) return;
         int hist = emu.historySize();
-        int delta = (int) (dy / cellH);
-        if (delta == 0) {
-            if (Math.abs(dy) >= cellH) delta = dy > 0 ? 1 : -1;
-            else return;
+        if (hist <= 0) {
+            scrollOffset = 0;
+            scrollAccum = 0f;
+            return;
         }
-        scrollOffset = Math.max(0, Math.min(hist, scrollOffset + delta));
+        scrollAccum += dy;
+        int delta = (int) (scrollAccum / cellH);
+        if (delta == 0) return;
+        scrollAccum -= delta * cellH;
+
+        int next = Math.max(0, Math.min(hist, scrollOffset + delta));
+        if (next == scrollOffset) {
+            /* 已经到头了，别让多出来的位移攒着，否则反向时要先「还债」 */
+            scrollAccum = 0f;
+            return;
+        }
+        scrollOffset = next;
+        if (scrollOffset == 0 || scrollOffset == hist) scrollAccum = 0f;
         invalidate();
     }
 
     public void scrollToBottom() {
+        scrollAccum = 0f;
         if (scrollOffset != 0) {
             scrollOffset = 0;
             invalidate();
@@ -260,6 +283,7 @@ public final class TerminalView extends View {
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            scrollAccum = 0f;
             scrollToBottomIfTappingWhileScrolled(event);
         }
         return gestures.onTouchEvent(event) || super.onTouchEvent(event);
