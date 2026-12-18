@@ -55,8 +55,9 @@ public final class Bootstrap {
      *   3 = 资产里补了 kotlin-reflect 1.9.20（纯 Java 工程 / 示例 hello 构建必需）。
      *       1.10 只换了 APK 里的资产，没动这个号，结果从 1.9 升上来的安装因为旧目录哨兵齐全
      *       直接跳过了重解，缺的 jar 永远补不上 —— 换 m2 资产时必须同时加号或加哨兵。
+     *   4 = 加了 Kotlin Gradle 插件 2.0.21（新建向导的 Kotlin 工程用）
      */
-    private static final String M2_VERSION = "3";
+    private static final String M2_VERSION = "4";
     /**
      * 每个分卷各挑几个「最后才会被解出来」的文件当哨兵。缺任何一个就说明这棵树是半成品。
      * <p>
@@ -71,6 +72,7 @@ public final class Bootstrap {
             "org/codehaus/mojo/mojo-parent/74/mojo-parent-74.pom",        // part2
             "io/grpc/grpc-core/1.57.0/grpc-core-1.57.0.jar",              // part2
             "org/jetbrains/kotlin/kotlin-reflect/1.9.20/kotlin-reflect-1.9.20.jar", // part2
+            "org/jetbrains/kotlin/kotlin-gradle-plugin/2.0.21/kotlin-gradle-plugin-2.0.21-gradle85.jar", // part2
             "androidx/appcompat/appcompat/1.7.0/appcompat-1.7.0.pom",     // m2.zip
     };
     /** 写进 gradle 启动脚本的幂等标记 */
@@ -115,9 +117,11 @@ public final class Bootstrap {
     private final Context ctx;
     private final File files;
     private final File prefix;     // files/usr
-    private final File jre;        // files/jre
+    private final File jre;        // files/jre（内置 JDK 17，永远保留）
     private final File sdk;        // files/sdk
-    private final File gradleHome; // files/gradle/gradle-8.11.1
+    private final File gradleHome; // files/gradle/gradle-8.11.1（内置）
+    private final File activeJdk;  // 当前生效的 JDK（内置或用户下载的）
+    private final File activeGradle; // 当前生效的 Gradle
     private final File m2;         // files/m2
     private final File home;       // files/home
     private final File gradleUser; // files/home/.gradle
@@ -134,6 +138,8 @@ public final class Bootstrap {
         this.jre = new File(files, "jre");
         this.sdk = new File(files, "sdk");
         this.gradleHome = new File(new File(files, "gradle"), GRADLE_DIR);
+        this.activeJdk = com.apkbuilder.studio.toolchain.ToolchainManager.jdkDir(ctx);
+        this.activeGradle = com.apkbuilder.studio.toolchain.ToolchainManager.gradleHome(ctx);
         this.m2 = new File(files, "m2");
         this.home = new File(files, "home");
         this.gradleUser = new File(home, ".gradle");
@@ -163,7 +169,7 @@ public final class Bootstrap {
     }
 
     public File getJre() {
-        return jre;
+        return activeJdk;
     }
 
     public File getSdk() {
@@ -172,7 +178,7 @@ public final class Bootstrap {
 
     /** Gradle 的 bin/gradle 所在（$GRADLE_HOME） */
     public File getGradleHome() {
-        return gradleHome;
+        return activeGradle;
     }
 
     /** 给 AGP 用的 aapt2：build-tools 里的软链，指向 nativeLibraryDir 的真二进制 */
@@ -495,11 +501,17 @@ public final class Bootstrap {
          */
         g.append("android.aapt2FromMavenOverride=").append(aapt2().getAbsolutePath()).append('\n');
         g.append("android.javaCompile.suppressSourceTargetDeprecationWarning=true\n");
+        /*
+         * Kotlin 编译别起 KotlinCompileDaemon：内置环境里 fork 一个新的 java 进程
+         * 又慢又容易踩内存/路径问题，直接在 Gradle 这个 JVM 里跑编译器最稳。
+         */
+        g.append("kotlin.compiler.execution.strategy=in-process\n");
         writeText(new File(gradleUser, "gradle.properties"), g.toString());
 
         writeOfflineInitScript();
-        patchGradleScript();
+        patchGradleScript(activeGradle);
         p.line("› Gradle 离线仓库已挂载：" + m2.getAbsolutePath());
+        p.line("› 工具链：JDK " + activeJdk.getName() + " · Gradle " + activeGradle.getName());
     }
 
     /**
@@ -507,8 +519,11 @@ public final class Bootstrap {
      * 于是既不用改用户工程的 settings.gradle，也不用给命令加 --init-script ——
      * 终端里随手敲 gradle 就能命中内置仓库。
      *
-     * metadataSources 只留 mavenPom + artifact：本地目录没有 maven-metadata.xml，
-     * 让 Gradle 去猜版本会退化成目录扫描，慢且会报 "dynamic version" 的警告。
+     * metadataSources 要带 gradleMetadata()：Kotlin Gradle 插件 2.0.21 用 Gradle Module Metadata
+     * 发布，真正的 jar 是变体名（kotlin-gradle-plugin-2.0.21-gradle85.jar），POM 指向的主 jar
+     * 根本不存在；只读 mavenPom 会解析失败。gradleMetadata 的文件名都落在同一目录里，
+     * 仓库里也拷了 .module 文件，所以能正常选中变体。另外固定版本号不受没有
+     * maven-metadata.xml 的影响（只有动态版本才会退化成目录扫描）。
      */
     private void writeOfflineInitScript() throws IOException {
         String dir = m2.getAbsolutePath().replace("\\", "\\\\");
@@ -517,15 +532,15 @@ public final class Bootstrap {
                         + "def repoDir = new File('" + dir + "')\n"
                         + "settingsEvaluated { settings ->\n"
                         + "    settings.pluginManagement.repositories {\n"
-                        + "        maven { url = repoDir.toURI(); metadataSources { mavenPom(); artifact() } }\n"
+                        + "        maven { url = repoDir.toURI(); metadataSources { mavenPom(); gradleMetadata(); artifact() } }\n"
                         + "    }\n"
                         + "}\n"
                         + "allprojects { proj ->\n"
                         + "    proj.buildscript.repositories {\n"
-                        + "        maven { url = repoDir.toURI(); metadataSources { mavenPom(); artifact() } }\n"
+                        + "        maven { url = repoDir.toURI(); metadataSources { mavenPom(); gradleMetadata(); artifact() } }\n"
                         + "    }\n"
                         + "    proj.repositories {\n"
-                        + "        maven { url = repoDir.toURI(); metadataSources { mavenPom(); artifact() } }\n"
+                        + "        maven { url = repoDir.toURI(); metadataSources { mavenPom(); gradleMetadata(); artifact() } }\n"
                         + "    }\n"
                         + "}\n";
         writeText(new File(gradleUser, "init.d/00-offline-repos.gradle"), body);
@@ -543,7 +558,7 @@ public final class Bootstrap {
      *   eval "set -- $DEFAULT_JVM_OPTS $JAVA_OPTS $GRADLE_OPTS" '"$@"'
      * 双引号内变量先展开（引号字符留在串里），eval 再解析一次把它们去掉。
      */
-    private void patchGradleScript() {
+    public static void patchGradleScript(File gradleHome) {
         File f = new File(gradleHome, "bin/gradle");
         if (!f.isFile()) return;
         try {
@@ -733,11 +748,13 @@ public final class Bootstrap {
 
         File shim = new File(nativeDir, "libjava_shim.so");
         if (shim.isFile()) {
-            /* $PREFIX/bin 与 $JAVA_HOME/bin 都要，脚本和 gradle 检查的是后者 */
+            /* $PREFIX/bin 与 $JAVA_HOME/bin 都要，脚本和 gradle 检查的是后者。
+             * 注意是「当前生效的 JDK」（内置 jre 或用户下载的 toolchains/jdk-*）。 */
+            File jdkBin = new File(activeJdk, "bin");
             Fs.forceLink(new File(prefix, "bin/java"), shim);
             Fs.forceLink(new File(prefix, "bin/javac"), shim);
-            Fs.forceLink(new File(jre, "bin/java"), shim);
-            Fs.forceLink(new File(jre, "bin/javac"), shim);
+            Fs.forceLink(new File(jdkBin, "java"), shim);
+            Fs.forceLink(new File(jdkBin, "javac"), shim);
             /* gradle 也是同一个 shim：它按 argv[0] 分流成「exec bash <GRADLE_HOME>/bin/gradle」 */
             Fs.forceLink(new File(prefix, "bin/gradle"), shim);
 
@@ -749,7 +766,7 @@ public final class Bootstrap {
              */
             String[] jdkTools = {"jlink", "jmod", "jar", "keytool"};
             for (String t : jdkTools) {
-                Fs.forceLink(new File(jre, "bin/" + t), shim);
+                Fs.forceLink(new File(jdkBin, t), shim);
             }
         }
 
@@ -825,7 +842,7 @@ public final class Bootstrap {
 
     private void stepEnv() {
         String sp = prefix.getAbsolutePath();
-        String sj = jre.getAbsolutePath();
+        String sj = activeJdk.getAbsolutePath();
         String ss = sdk.getAbsolutePath();
         String nat = nativeDir.getAbsolutePath();
 
@@ -847,7 +864,7 @@ public final class Bootstrap {
         env.put("ANDROID_SDK_ROOT", ss);
 
         /* Gradle：$GRADLE_HOME 给启动脚本定位 lib，$GRADLE_USER_HOME 放配置/缓存/init.d */
-        env.put("GRADLE_HOME", gradleHome.getAbsolutePath());
+        env.put("GRADLE_HOME", activeGradle.getAbsolutePath());
         env.put("GRADLE_USER_HOME", gradleUser.getAbsolutePath());
         /*
          * GRADLE_OPTS 会被启动脚本拼进 JVM 参数（补丁后的 eval 那行），排在

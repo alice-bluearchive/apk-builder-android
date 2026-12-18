@@ -22,11 +22,16 @@ public final class ProjectGenerator {
     private ProjectGenerator() {
     }
 
+    /** 生成工程用的 Kotlin Gradle 插件版本（与离线仓库里 seed 的版本一致） */
+    public static final String KOTLIN_VERSION = "2.0.21";
+
     public static final class Spec {
         public String name;
         public String pkg;
         public String template;
         public int color;
+        /** "java"（默认）或 "kotlin" */
+        public String lang = "java";
     }
 
     private static final Set<String> JAVA_KEYWORDS = new HashSet<>(Arrays.asList(
@@ -99,6 +104,7 @@ public final class ProjectGenerator {
         String name = spec.name.trim();
         String pkg = spec.pkg.trim();
         String template = spec.template == null ? "empty" : spec.template;
+        boolean kotlin = "kotlin".equalsIgnoreCase(spec.lang);
         int color = spec.color;
 
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
@@ -108,9 +114,14 @@ public final class ProjectGenerator {
         write(dir, "settings.gradle",
                 "rootProject.name = '" + groovy(name) + "'\ninclude ':app'\n");
         write(dir, "build.gradle",
-                "plugins {\n    id 'com.android.application' version '8.7.2' apply false\n}\n");
-        write(dir, "gradle.properties", "android.useAndroidX=true\n");
-        write(dir, "app/build.gradle", appGradle(pkg));
+                "plugins {\n"
+                        + "    id 'com.android.application' version '8.7.2' apply false\n"
+                        + (kotlin ? "    id 'org.jetbrains.kotlin.android' version '" + KOTLIN_VERSION + "' apply false\n" : "")
+                        + "}\n");
+        write(dir, "gradle.properties",
+                "android.useAndroidX=true\n"
+                        + (kotlin ? "kotlin.code.style=official\n" : ""));
+        write(dir, "app/build.gradle", appGradle(pkg, kotlin));
 
         String style = styleName(name);
         write(dir, "app/src/main/res/values/colors.xml", colorsXml(color));
@@ -120,8 +131,12 @@ public final class ProjectGenerator {
         write(dir, "app/src/main/AndroidManifest.xml", manifestXml(style, template));
 
         if (!"blank".equals(template)) {
-            write(dir, "app/src/main/java/" + pkg.replace('.', '/') + "/MainActivity.java",
-                    javaSource(template, name, pkg));
+            String dirPath = "app/src/main/java/" + pkg.replace('.', '/') + "/";
+            if (kotlin) {
+                write(dir, dirPath + "MainActivity.kt", kotlinSource(template, name, pkg));
+            } else {
+                write(dir, dirPath + "MainActivity.java", javaSource(template, name, pkg));
+            }
         }
 
         try {
@@ -130,6 +145,7 @@ public final class ProjectGenerator {
             meta.put("package", pkg);
             meta.put("template", template);
             meta.put("color", Templates.hex(color));
+            meta.put("language", kotlin ? "kotlin" : "java");
             meta.put("createdAt", System.currentTimeMillis());
             write(dir, ".termide/project.json", meta.toString(2) + "\n");
         } catch (Exception e) {
@@ -139,9 +155,12 @@ public final class ProjectGenerator {
 
     // ------------------------------------------------------------ 配置模板
 
-    private static String appGradle(String pkg) {
+    private static String appGradle(String pkg, boolean kotlin) {
         String p = groovy(pkg);
-        return "plugins { id 'com.android.application' }\n"
+        return "plugins {\n"
+                + "    id 'com.android.application'\n"
+                + (kotlin ? "    id 'org.jetbrains.kotlin.android'\n" : "")
+                + "}\n"
                 + "\n"
                 + "android {\n"
                 + "    namespace '" + p + "'\n"
@@ -160,6 +179,11 @@ public final class ProjectGenerator {
                 + "        sourceCompatibility JavaVersion.VERSION_17\n"
                 + "        targetCompatibility JavaVersion.VERSION_17\n"
                 + "    }\n"
+                + (kotlin
+                ? "\n    kotlinOptions {\n"
+                + "        jvmTarget = '17'\n"
+                + "    }\n"
+                : "")
                 + "}\n";
     }
 
@@ -270,6 +294,25 @@ public final class ProjectGenerator {
                     + "</vector>\n";
 
     // ------------------------------------------------------------ 界面代码模板
+
+    private static String kotlinSource(String template, String name, String pkg) {
+        String src;
+        switch (template) {
+            case "counter":
+                src = KT_TEMPLATE_COUNTER;
+                break;
+            case "login":
+                src = KT_TEMPLATE_LOGIN;
+                break;
+            case "blank":
+                return "";
+            case "empty":
+            default:
+                src = KT_TEMPLATE_EMPTY;
+                break;
+        }
+        return src.replace("{{PKG}}", pkg);
+    }
 
     private static String javaSource(String template, String name, String pkg) {
         String src;
@@ -542,6 +585,241 @@ public final class ProjectGenerator {
                     + "    private int dp(int v) {\n"
                     + "        return Math.round(v * getResources().getDisplayMetrics().density);\n"
                     + "    }\n"
+                    + "}\n";
+
+    // ------------------------------------------------------------ Kotlin 模板
+
+    private static final String KT_TEMPLATE_EMPTY =
+            "package {{PKG}}\n"
+                    + "\n"
+                    + "import android.app.Activity\n"
+                    + "import android.graphics.Typeface\n"
+                    + "import android.graphics.drawable.GradientDrawable\n"
+                    + "import android.os.Bundle\n"
+                    + "import android.view.Gravity\n"
+                    + "import android.view.ViewGroup\n"
+                    + "import android.widget.LinearLayout\n"
+                    + "import android.widget.TextView\n"
+                    + "\n"
+                    + "class MainActivity : Activity() {\n"
+                    + "\n"
+                    + "    override fun onCreate(savedInstanceState: Bundle?) {\n"
+                    + "        super.onCreate(savedInstanceState)\n"
+                    + "\n"
+                    + "        val root = LinearLayout(this)\n"
+                    + "        root.orientation = LinearLayout.VERTICAL\n"
+                    + "        root.gravity = Gravity.CENTER\n"
+                    + "        root.setBackgroundColor(getColor(R.color.colorSurface))\n"
+                    + "\n"
+                    + "        val badge = TextView(this)\n"
+                    + "        badge.text = \"Hello\"\n"
+                    + "        badge.textSize = 13f\n"
+                    + "        badge.typeface = Typeface.DEFAULT_BOLD\n"
+                    + "        badge.setTextColor(getColor(R.color.colorOnPrimary))\n"
+                    + "        val bg = GradientDrawable()\n"
+                    + "        bg.setColor(getColor(R.color.colorPrimary))\n"
+                    + "        bg.cornerRadius = dp(18).toFloat()\n"
+                    + "        badge.background = bg\n"
+                    + "        badge.setPadding(dp(16), dp(8), dp(16), dp(8))\n"
+                    + "        root.addView(badge)\n"
+                    + "\n"
+                    + "        val title = TextView(this)\n"
+                    + "        title.setText(R.string.app_name)\n"
+                    + "        title.textSize = 26f\n"
+                    + "        title.typeface = Typeface.DEFAULT_BOLD\n"
+                    + "        title.setTextColor(getColor(R.color.colorPrimary))\n"
+                    + "        val tp = LinearLayout.LayoutParams(\n"
+                    + "            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)\n"
+                    + "        tp.topMargin = dp(18)\n"
+                    + "        root.addView(title, tp)\n"
+                    + "\n"
+                    + "        val sub = TextView(this)\n"
+                    + "        sub.text = \"在 MainActivity.kt 里开始写你的界面\"\n"
+                    + "        sub.textSize = 14f\n"
+                    + "        sub.setTextColor(getColor(R.color.colorTextDim))\n"
+                    + "        val sp = LinearLayout.LayoutParams(\n"
+                    + "            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)\n"
+                    + "        sp.topMargin = dp(8)\n"
+                    + "        root.addView(sub, sp)\n"
+                    + "\n"
+                    + "        setContentView(root)\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    private fun dp(v: Int): Int = Math.round(v * resources.displayMetrics.density)\n"
+                    + "}\n";
+
+    private static final String KT_TEMPLATE_COUNTER =
+            "package {{PKG}}\n"
+                    + "\n"
+                    + "import android.app.Activity\n"
+                    + "import android.graphics.Typeface\n"
+                    + "import android.graphics.drawable.GradientDrawable\n"
+                    + "import android.os.Bundle\n"
+                    + "import android.view.Gravity\n"
+                    + "import android.view.ViewGroup\n"
+                    + "import android.widget.Button\n"
+                    + "import android.widget.FrameLayout\n"
+                    + "import android.widget.LinearLayout\n"
+                    + "import android.widget.TextView\n"
+                    + "\n"
+                    + "class MainActivity : Activity() {\n"
+                    + "\n"
+                    + "    private var count = 0\n"
+                    + "    private lateinit var value: TextView\n"
+                    + "\n"
+                    + "    override fun onCreate(savedInstanceState: Bundle?) {\n"
+                    + "        super.onCreate(savedInstanceState)\n"
+                    + "        count = savedInstanceState?.getInt(\"count\", 0) ?: 0\n"
+                    + "\n"
+                    + "        val root = LinearLayout(this)\n"
+                    + "        root.orientation = LinearLayout.VERTICAL\n"
+                    + "        root.setBackgroundColor(getColor(R.color.colorSurface))\n"
+                    + "\n"
+                    + "        val bar = FrameLayout(this)\n"
+                    + "        bar.setBackgroundColor(getColor(R.color.colorPrimary))\n"
+                    + "        val title = TextView(this)\n"
+                    + "        title.setText(R.string.app_name)\n"
+                    + "        title.textSize = 18f\n"
+                    + "        title.typeface = Typeface.DEFAULT_BOLD\n"
+                    + "        title.setTextColor(getColor(R.color.colorOnPrimary))\n"
+                    + "        title.gravity = Gravity.CENTER_VERTICAL\n"
+                    + "        title.setPadding(dp(16), 0, dp(16), 0)\n"
+                    + "        bar.addView(title, FrameLayout.LayoutParams(\n"
+                    + "            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))\n"
+                    + "        root.addView(bar, LinearLayout.LayoutParams(\n"
+                    + "            ViewGroup.LayoutParams.MATCH_PARENT, dp(56)))\n"
+                    + "\n"
+                    + "        val body = LinearLayout(this)\n"
+                    + "        body.orientation = LinearLayout.VERTICAL\n"
+                    + "        body.gravity = Gravity.CENTER\n"
+                    + "        root.addView(body, LinearLayout.LayoutParams(\n"
+                    + "            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))\n"
+                    + "\n"
+                    + "        value = TextView(this)\n"
+                    + "        value.textSize = 72f\n"
+                    + "        value.typeface = Typeface.DEFAULT_BOLD\n"
+                    + "        value.setTextColor(getColor(R.color.colorPrimary))\n"
+                    + "        value.text = count.toString()\n"
+                    + "        body.addView(value)\n"
+                    + "\n"
+                    + "        val add = Button(this)\n"
+                    + "        add.text = \"加一\"\n"
+                    + "        add.textSize = 16f\n"
+                    + "        add.isAllCaps = false\n"
+                    + "        add.setTextColor(getColor(R.color.colorOnPrimary))\n"
+                    + "        val bg = GradientDrawable()\n"
+                    + "        bg.setColor(getColor(R.color.colorPrimary))\n"
+                    + "        bg.cornerRadius = dp(24).toFloat()\n"
+                    + "        add.background = bg\n"
+                    + "        add.setPadding(dp(32), dp(8), dp(32), dp(8))\n"
+                    + "        add.setOnClickListener {\n"
+                    + "            count++\n"
+                    + "            value.text = count.toString()\n"
+                    + "        }\n"
+                    + "        val ap = LinearLayout.LayoutParams(\n"
+                    + "            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)\n"
+                    + "        ap.topMargin = dp(20)\n"
+                    + "        body.addView(add, ap)\n"
+                    + "\n"
+                    + "        setContentView(root)\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    override fun onSaveInstanceState(outState: Bundle) {\n"
+                    + "        super.onSaveInstanceState(outState)\n"
+                    + "        outState.putInt(\"count\", count)\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    private fun dp(v: Int): Int = Math.round(v * resources.displayMetrics.density)\n"
+                    + "}\n";
+
+    private static final String KT_TEMPLATE_LOGIN =
+            "package {{PKG}}\n"
+                    + "\n"
+                    + "import android.app.Activity\n"
+                    + "import android.graphics.Typeface\n"
+                    + "import android.graphics.drawable.GradientDrawable\n"
+                    + "import android.os.Bundle\n"
+                    + "import android.text.InputType\n"
+                    + "import android.view.Gravity\n"
+                    + "import android.view.ViewGroup\n"
+                    + "import android.widget.Button\n"
+                    + "import android.widget.EditText\n"
+                    + "import android.widget.LinearLayout\n"
+                    + "import android.widget.TextView\n"
+                    + "import android.widget.Toast\n"
+                    + "\n"
+                    + "class MainActivity : Activity() {\n"
+                    + "\n"
+                    + "    override fun onCreate(savedInstanceState: Bundle?) {\n"
+                    + "        super.onCreate(savedInstanceState)\n"
+                    + "\n"
+                    + "        val root = LinearLayout(this)\n"
+                    + "        root.orientation = LinearLayout.VERTICAL\n"
+                    + "        root.gravity = Gravity.CENTER\n"
+                    + "        root.setPadding(dp(28), 0, dp(28), 0)\n"
+                    + "        root.setBackgroundColor(getColor(R.color.colorSurface))\n"
+                    + "\n"
+                    + "        val logo = TextView(this)\n"
+                    + "        logo.setText(R.string.app_name)\n"
+                    + "        logo.textSize = 24f\n"
+                    + "        logo.typeface = Typeface.DEFAULT_BOLD\n"
+                    + "        logo.setTextColor(getColor(R.color.colorPrimary))\n"
+                    + "        root.addView(logo)\n"
+                    + "\n"
+                    + "        val hint = TextView(this)\n"
+                    + "        hint.text = \"登录后开始使用\"\n"
+                    + "        hint.textSize = 14f\n"
+                    + "        hint.setTextColor(getColor(R.color.colorTextDim))\n"
+                    + "        val hp = LinearLayout.LayoutParams(\n"
+                    + "            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)\n"
+                    + "        hp.topMargin = dp(6)\n"
+                    + "        hp.bottomMargin = dp(28)\n"
+                    + "        root.addView(hint, hp)\n"
+                    + "\n"
+                    + "        val user = EditText(this)\n"
+                    + "        user.hint = \"用户名\"\n"
+                    + "        user.isSingleLine = true\n"
+                    + "        user.textSize = 15f\n"
+                    + "        user.setTextColor(getColor(R.color.colorText))\n"
+                    + "        user.setHintTextColor(getColor(R.color.colorTextDim))\n"
+                    + "        root.addView(user, LinearLayout.LayoutParams(\n"
+                    + "            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))\n"
+                    + "\n"
+                    + "        val pass = EditText(this)\n"
+                    + "        pass.hint = \"密码\"\n"
+                    + "        pass.isSingleLine = true\n"
+                    + "        pass.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD\n"
+                    + "        pass.textSize = 15f\n"
+                    + "        pass.setTextColor(getColor(R.color.colorText))\n"
+                    + "        pass.setHintTextColor(getColor(R.color.colorTextDim))\n"
+                    + "        val pp = LinearLayout.LayoutParams(\n"
+                    + "            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)\n"
+                    + "        pp.topMargin = dp(12)\n"
+                    + "        root.addView(pass, pp)\n"
+                    + "\n"
+                    + "        val login = Button(this)\n"
+                    + "        login.text = \"登录\"\n"
+                    + "        login.textSize = 16f\n"
+                    + "        login.isAllCaps = false\n"
+                    + "        login.setTextColor(getColor(R.color.colorOnPrimary))\n"
+                    + "        val bg = GradientDrawable()\n"
+                    + "        bg.setColor(getColor(R.color.colorPrimary))\n"
+                    + "        bg.cornerRadius = dp(24).toFloat()\n"
+                    + "        login.background = bg\n"
+                    + "        login.setOnClickListener {\n"
+                    + "            var name = user.text.toString().trim()\n"
+                    + "            if (name.isEmpty()) name = \"朋友\"\n"
+                    + "            Toast.makeText(this, \"欢迎，$name\", Toast.LENGTH_SHORT).show()\n"
+                    + "        }\n"
+                    + "        val lp = LinearLayout.LayoutParams(\n"
+                    + "            ViewGroup.LayoutParams.MATCH_PARENT, dp(48))\n"
+                    + "        lp.topMargin = dp(24)\n"
+                    + "        root.addView(login, lp)\n"
+                    + "\n"
+                    + "        setContentView(root)\n"
+                    + "    }\n"
+                    + "\n"
+                    + "    private fun dp(v: Int): Int = Math.round(v * resources.displayMetrics.density)\n"
                     + "}\n";
 
     // ------------------------------------------------------------ 小工具

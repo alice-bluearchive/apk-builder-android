@@ -54,6 +54,7 @@ public final class ProjectListActivity extends Activity {
     private LinearLayout listBox;
     private TextView countLabel;
     private TextView storageText;
+    private TextView verText;
 
     /* 准备环境页 */
     private LinearLayout setupView;
@@ -260,14 +261,14 @@ public final class ProjectListActivity extends Activity {
         storageText.setOnClickListener(v -> onStorageClick());
         foot.addView(storageText, lp(MP, WC));
 
-        TextView ver = new TextView(this);
-        ver.setText("v" + versionName() + " · JDK 17 · Gradle 8.11.1 · SDK 35");
-        ver.setTextSize(9.5f);
-        ver.setTypeface(Typeface.MONOSPACE);
-        ver.setTextColor(Theme.TEXT_FAINT);
+        verText = new TextView(this);
+        verText.setTextSize(9.5f);
+        verText.setTypeface(Typeface.MONOSPACE);
+        verText.setTextColor(Theme.TEXT_FAINT);
+        verText.setOnClickListener(v -> startActivity(new Intent(this, ToolchainActivity.class)));
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(WC, WC);
         vlp.topMargin = dp(5);
-        foot.addView(ver, vlp);
+        foot.addView(verText, vlp);
 
         col.addView(foot, lp(MP, WC));
         return col;
@@ -444,6 +445,12 @@ public final class ProjectListActivity extends Activity {
         } else {
             storageText.setText("未授权「所有文件访问权限」· 新项目先存在应用私有目录，点此授权");
             storageText.setTextColor(Theme.WARN);
+        }
+        if (verText != null) {
+            verText.setText("v" + versionName() + " · "
+                    + com.apkbuilder.studio.toolchain.ToolchainManager.jdkLabel(this) + " · "
+                    + com.apkbuilder.studio.toolchain.ToolchainManager.gradleLabel(this)
+                    + " · SDK 35 · 点此配置工具链");
         }
     }
 

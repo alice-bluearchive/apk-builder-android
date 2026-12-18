@@ -11,6 +11,8 @@ public final class ProjectInfo {
     /** 列表里显示的类型名 */
     public String typeName = "工程";
     public String pkg = "";
+    /** 工程语言："java" 或 "kotlin" */
+    public String lang = "java";
     public int color = Templates.COLORS[0];
     /** 上次打开时间，0 表示从没打开过 */
     public long lastOpened;

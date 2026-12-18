@@ -483,9 +483,9 @@ M2SEED_SETTINGS = """pluginManagement {
     repositories {
         google()
         // Maven Central 对 GitHub Actions 的共享出口会限流（429 Too Many Requests），
-        // 换成 Google 的官方镜像走 GCS，不限流；阿里云那份当兜底。
-        maven("https://maven-central.storage-download.googleapis.com/maven2/")
+        // 换成镜像：阿里云最快（实测 3 MB/s，GCS 镜像只有 100 KB/s），GCS 当兜底。
         maven("https://maven.aliyun.com/repository/central")
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         gradlePluginPortal()
     }
@@ -494,8 +494,8 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
-        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         maven("https://maven.aliyun.com/repository/central")
+        maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
     }
 }
@@ -603,18 +603,91 @@ M2SEED_LAYOUT = """<?xml version="1.0" encoding="utf-8"?>
 </layout>
 """
 
+# 第三个 seed：Kotlin 工程（新建项目向导里的 Kotlin 模板要用 Kotlin Gradle 插件 2.0.21）。
+# 真编一个带 Activity 的 Kotlin 工程，把 KGP、kotlin-compiler-embeddable、stdlib 这些全拉进缓存。
+M2SEED_KOTLIN_ROOT = """plugins {
+    id("com.android.application") version "8.7.2" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+}
+"""
 
-def _write_seed(dst, app_gradle):
+M2SEED_KOTLIN_APP = """plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.m2seed.kotlin"
+    compileSdk = 35
+    buildToolsVersion = "34.0.0"
+
+    defaultConfig {
+        applicationId = "com.m2seed.kotlin"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1"
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildTypes {
+        getByName("debug") {
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
+}
+"""
+
+M2SEED_KOTLIN_MANIFEST = """<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="m2seed-kotlin">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
+"""
+
+M2SEED_KOTLIN_ACTIVITY = """package com.m2seed.kotlin
+
+import android.app.Activity
+import android.os.Bundle
+import android.widget.TextView
+
+class MainActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(TextView(this).apply { text = "seed" })
+    }
+}
+"""
+
+
+def _write_seed(dst, app_gradle, root_gradle=None, manifest=None, extra=None):
     os.makedirs(os.path.join(dst, "app", "src", "main"), exist_ok=True)
     files = {
         "settings.gradle.kts": M2SEED_SETTINGS,
-        "build.gradle.kts": M2SEED_ROOT,
+        "build.gradle.kts": root_gradle or M2SEED_ROOT,
         "gradle.properties": M2SEED_PROPS,
         "app/build.gradle.kts": app_gradle,
-        "app/src/main/AndroidManifest.xml": M2SEED_MANIFEST,
+        "app/src/main/AndroidManifest.xml": manifest or M2SEED_MANIFEST,
         # dataBinding 得有个 layout 才会真的去拉 databinding-* 那几坨
         "app/src/main/res/layout/activity_main.xml": M2SEED_LAYOUT,
     }
+    if extra:
+        files.update(extra)
     for rel, text in files.items():
         path = os.path.join(dst, rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -656,11 +729,20 @@ def build_m2():
 
     gradle = _gradle_launcher()
     seeds = (
-        ("AGP 整条链路", seed, M2SEED_APP, ":app:assembleDebug"),
-        ("androidx 依赖", os.path.join(work, "seed-deps"), M2SEED_DEPS_APP, ":app:seedDeps"),
+        ("AGP 整条链路", seed, M2SEED_APP, ":app:assembleDebug", None, None, None),
+        ("androidx 依赖", os.path.join(work, "seed-deps"), M2SEED_DEPS_APP, ":app:seedDeps", None, None, None),
+        (
+            "Kotlin 链路",
+            os.path.join(work, "seed-kotlin"),
+            M2SEED_KOTLIN_APP,
+            ":app:assembleDebug",
+            M2SEED_KOTLIN_ROOT,
+            M2SEED_KOTLIN_MANIFEST,
+            {"app/src/main/java/com/m2seed/kotlin/MainActivity.kt": M2SEED_KOTLIN_ACTIVITY},
+        ),
     )
-    for label, proj, app_gradle, task in seeds:
-        _write_seed(proj, app_gradle)
+    for label, proj, app_gradle, task, root_gradle, manifest, extra in seeds:
+        _write_seed(proj, app_gradle, root_gradle, manifest, extra)
         cmd = [
             gradle, "-p", proj, "--no-daemon", "--console=plain", "-g", gh,
             # 上游偶发 429 / 连接抖动时让 Gradle 自己多试几次
@@ -725,6 +807,7 @@ def build_m2():
     sentinels = [
         ("m2agp.part1.zip", "com/android/tools/build/gradle/8.7.2/gradle-8.7.2.jar"),
         ("m2agp.part2.zip", "org/sonatype/oss/oss-parent/9/oss-parent-9.pom"),
+        ("m2agp.part2.zip", "org/jetbrains/kotlin/kotlin-gradle-plugin/2.0.21/kotlin-gradle-plugin-2.0.21-gradle85.jar"),
         ("m2.zip", "androidx/appcompat/appcompat/1.7.0/appcompat-1.7.0.pom"),
     ]
     for fname, key in sentinels:

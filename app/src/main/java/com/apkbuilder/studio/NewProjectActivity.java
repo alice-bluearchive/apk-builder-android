@@ -65,7 +65,11 @@ public final class NewProjectActivity extends Activity {
     private final List<ColorSwatchView> swatches = new ArrayList<>();
 
     private String templateId = "empty";
+    private String lang = "java";
     private int color = Templates.COLORS[0];
+    private TextView javaChip;
+    private TextView kotlinChip;
+    private TextView langNote;
     private boolean pkgEdited;
     private boolean syncingPkg;
     private boolean creating;
@@ -181,23 +185,22 @@ public final class NewProjectActivity extends Activity {
         LinearLayout langRow = new LinearLayout(this);
         langRow.setOrientation(LinearLayout.HORIZONTAL);
         langRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView javaChip = new TextView(this);
-        javaChip.setText("Java");
-        javaChip.setTextSize(12.5f);
-        javaChip.setTypeface(Typeface.DEFAULT_BOLD);
-        javaChip.setTextColor(Theme.ACCENT);
-        javaChip.setPadding(dp(16), dp(7), dp(16), dp(7));
-        javaChip.setBackground(round(Theme.ACCENT_SOFT, dp(16), dp(1), Theme.ACCENT));
+        javaChip = langChip("Java", v -> selectLang("java"));
         langRow.addView(javaChip);
+        LinearLayout.LayoutParams kclp = new LinearLayout.LayoutParams(WC, WC);
+        kclp.leftMargin = dp(8);
+        kotlinChip = langChip("Kotlin", v -> selectLang("kotlin"));
+        langRow.addView(kotlinChip, kclp);
 
-        TextView langNote = new TextView(this);
-        langNote.setText("离线工具链只内置 Java 编译器，生成的是 Java 工程");
+        langNote = new TextView(this);
         langNote.setTextSize(10.5f);
         langNote.setTextColor(Theme.TEXT_FAINT);
+        langNote.setLineSpacing(dp(2), 1f);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, WC, 1f);
         nlp.leftMargin = dp(10);
         langRow.addView(langNote, nlp);
         content.addView(langRow, lp(MP, WC));
+        updateLangChips();
 
         /* ---- 主题色 ---- */
         colorLabel = new TextView(this);
@@ -477,6 +480,40 @@ public final class NewProjectActivity extends Activity {
         }
     }
 
+    // ============================================================ 开发语言
+
+    private TextView langChip(String label, View.OnClickListener l) {
+        TextView chip = new TextView(this);
+        chip.setText(label);
+        chip.setTextSize(12.5f);
+        chip.setTypeface(Typeface.DEFAULT_BOLD);
+        chip.setPadding(dp(16), dp(7), dp(16), dp(7));
+        chip.setOnClickListener(l);
+        return chip;
+    }
+
+    private void selectLang(String id) {
+        if (id.equals(lang)) return;
+        lang = id;
+        updateLangChips();
+        updatePreview();
+    }
+
+    private void updateLangChips() {
+        boolean isKt = "kotlin".equals(lang);
+        javaChip.setTextColor(isKt ? Theme.TEXT_DIM : Theme.ACCENT);
+        javaChip.setBackground(isKt
+                ? round(Theme.SURFACE, dp(16), dp(1), Theme.LINE_SOFT)
+                : round(Theme.ACCENT_SOFT, dp(16), dp(1), Theme.ACCENT));
+        kotlinChip.setTextColor(isKt ? Theme.ACCENT : Theme.TEXT_DIM);
+        kotlinChip.setBackground(isKt
+                ? round(Theme.ACCENT_SOFT, dp(16), dp(1), Theme.ACCENT)
+                : round(Theme.SURFACE, dp(16), dp(1), Theme.LINE_SOFT));
+        langNote.setText(isKt
+                ? "生成 MainActivity.kt，启用 Kotlin 2.0.21 插件（离线仓库已内置）"
+                : "生成 MainActivity.java；也可以切到 Kotlin，模板会换成 .kt 写法");
+    }
+
     // ============================================================ 主题色 / 预览
 
     private void selectColor(int c) {
@@ -503,6 +540,7 @@ public final class NewProjectActivity extends Activity {
         preview.set(templateId, color);
         previewTitle.setText(t.title);
         previewDesc.setText(t.desc + "\n\n"
+                + "语言  " + ("kotlin".equals(lang) ? "Kotlin" : "Java") + "\n"
                 + "包名  " + (pkg.isEmpty() ? "—" : pkg) + "\n"
                 + "主题  " + Templates.colorName(color) + " " + Templates.hex(color));
         colorLabel.setText(Templates.colorName(color) + " " + Templates.hex(color));
@@ -554,6 +592,7 @@ public final class NewProjectActivity extends Activity {
         spec.name = name;
         spec.pkg = pkg;
         spec.template = templateId;
+        spec.lang = lang;
         spec.color = color;
 
         new Thread(() -> {

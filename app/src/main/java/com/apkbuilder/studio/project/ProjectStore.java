@@ -111,6 +111,7 @@ public final class ProjectStore {
                 if (o.has("name")) p.name = o.optString("name", p.name);
                 if (o.has("package")) p.pkg = o.optString("package", "");
                 metaType = o.optString("template", null);
+                if ("kotlin".equalsIgnoreCase(o.optString("language", ""))) p.lang = "kotlin";
                 String hex = o.optString("color", null);
                 if (hex != null) {
                     try {
@@ -125,15 +126,35 @@ public final class ProjectStore {
         if (p.pkg == null || p.pkg.isEmpty()) p.pkg = findPackage(dir);
         if (metaType != null) {
             p.typeId = metaType;
-            p.typeName = Templates.get(metaType).title;
+            p.typeName = Templates.get(metaType).title + ("kotlin".equals(p.lang) ? " · Kotlin" : "");
             p.color = p.color | 0xFF000000;
         } else {
             /* 老工程 / 手工建的工程：按文件猜类型，没有元数据就显示「已有工程」 */
             p.typeId = guessType(dir);
-            p.typeName = "已有工程";
+            if (hasKotlinSource(dir)) p.lang = "kotlin";
+            p.typeName = "已有工程" + ("kotlin".equals(p.lang) ? " · Kotlin" : "");
             p.color = findPrimaryColor(dir, p.color);
         }
         return p;
+    }
+
+    private static boolean hasKotlinSource(File dir) {
+        File java = new File(dir, "app/src/main/java");
+        return findKt(java, 0);
+    }
+
+    private static boolean findKt(File dir, int depth) {
+        if (dir == null || depth > 10) return false;
+        File[] kids = dir.listFiles();
+        if (kids == null) return false;
+        for (File k : kids) {
+            if (k.isDirectory()) {
+                if (findKt(k, depth + 1)) return true;
+            } else if (k.getName().endsWith(".kt")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static ProjectInfo create(Context c, File base, ProjectGenerator.Spec spec) throws IOException {

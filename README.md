@@ -7,7 +7,8 @@
 > 代码目录、仓库名还留着 TermIde 的叫法，指的都是同一个东西。
 
 **当前版本 v1.11**：启动进项目列表（Android Studio Welcome 风格），首次启动在进度页后台解压工具链；
-新建项目向导支持 4 种项目类型与 16 色主题色并实时预览；Android Studio 风格界面（New UI 配色）、
+新建项目向导支持 4 种项目类型、Java / Kotlin 语言与 16 色主题色并实时预览；可一键安装构建出的 APK；
+支持自定义 JDK / Gradle 版本与下载源；Android Studio 风格界面（New UI 配色）、
 设备存储工作区、Git 工具窗口、扩展系统；离线 Gradle 构建链路在真机上跑通
 （AGP 8.7.2 / Gradle 8.11.1 / JDK 17 / SDK 35）。
 
@@ -119,6 +120,43 @@ CI 在发版前会替你把三件事验一遍，任何一件不过就直接红�
   列表页据此显示类型和颜色）。生成完直接进编辑器。
 - `tools/check_apk.py` 与发版校验不变；项目元数据缺失的老工程（如 `hello`）会退化成
   「已有工程」，从 `colors.xml` 读主色、从 `build.gradle` 读包名。
+
+## 安装 APK、Kotlin 与工具链设置（v1.12）
+
+- **安装 APK**：`⋯` 菜单 / 欢迎页「安装 APK」会扫描当前工程 `app/build/outputs/apk/**` 下的 `.apk`
+  （多个按修改时间列出让你选），用 `ApkProvider`（`content://com.apkbuilder.studio.apks/apk/<路径>`，
+  不导出、仅 `grantUriPermission` 临时授权）交给系统 `ACTION_VIEW` 安装器。
+  Android 8+ 需要 `REQUEST_INSTALL_PACKAGES` 且用户允许「安装未知应用」：没开时先弹说明，
+  跳 `ACTION_MANAGE_UNKNOWN_APP_SOURCES`，`onResume`/`onActivityResult` 里发现开了就自动继续。
+- **打开项目默认进 Activity 源码**：`MainActivity.onCreate` 里 `openEntryFile(openedProject)` 找
+  `app/src/main/java|kotlin` 下的 `MainActivity.java` / `MainActivity.kt`（找不到退到任意 `*Activity.*`），
+  直接开标签，不再停在欢迎页。
+- **Kotlin**：向导「开发语言」选 Kotlin 时，`ProjectGenerator` 生成 `MainActivity.kt`（空活动 / 计数器 / 登录页
+  三套 Kotlin 模板）、`build.gradle` 加 `org.jetbrains.kotlin.android` 2.0.21 与 `kotlinOptions.jvmTarget='17'`；
+  `.termide/project.json` 记 `language`，项目列表显示「空活动 · Kotlin」。
+  离线仓库：`tools/fetch_assets.py` 新增第三个 seed「Kotlin 链路」（`seed-kotlin`，真编一个 Kotlin Activity），
+  把 KGP 2.0.21、kotlin-compiler-embeddable、stdlib 全打进 m2；`Bootstrap.M2_VERSION` 升到 4，
+  `M2_SENTINELS` 加 `kotlin-gradle-plugin-2.0.21.jar`；`gradle.properties` 写
+  `kotlin.compiler.execution.strategy=in-process`（不起 Kotlin daemon）。
+- **自定义 Gradle / JDK 版本**（`ToolchainActivity` + `toolchain/ToolchainManager`）：
+  - 目录：下载的放 `files/toolchains/jdk-<ver>/`、`files/toolchains/gradle-<ver>/`；
+    选中的路径写 `SharedPreferences("toolchain")`，`Bootstrap` 构造时通过 `ToolchainManager.jdkDir()/gradleHome()`
+    取当前生效的 `activeJdk` / `activeGradle`（`stepEnv` 设 `JAVA_HOME`/`GRADLE_HOME`，
+    `stepLinks` 把 `activeJdk/bin/{java,javac,jlink,jmod,jar,keytool}` 换成指向 shim 的软链，
+    `patchGradleScript(activeGradle)` 给新 Gradle 打 tr 补丁）。切换后 `gen` 加一，
+    `MainActivity.onResume` 发现代次变了就 `reloadToolchain()`（收旧会话 → 重跑 Bootstrap → 起新会话）。
+  - JDK 下载：默认从 Termux 镜像源（默认清华 TUNA，可改官方 `packages-cf.termux.dev` 或别的镜像）
+    拉 `dists/stable/main/binary-aarch64/Packages` 索引 → 找 `openjdk-<ver>` 的 `Filename` → 下 deb；
+    也支持自定义 URL（`.deb` 或 JDK `.zip`）。解包用 `toolchain/DebExtractor`：纯 Java 解 ar → data.tar.xz
+    （`app/libs/xz-1.9.jar`，org.tukaani:xz）→ tar（流式，支持 GNU 长文件名 / PAX / 硬链 / 软链），
+    前缀从 tar 里第一条 JDK 路径推出来（兼容 `usr/lib/jvm/java-21-openjdk/` 与老的 `usr/opt/openjdk/`），
+    裁掉 `jmods/ man/ include/ demo/ sample/`，相对软链用 `Os.symlink` 反射建，`lib/security/cacerts` 和
+    `libandroid-shmem` 等 aux 库从内置 `files/jre` 借；先解到 `.tmp` 再原子改名。
+  - Gradle 下载：版本号 → 默认 `https://mirrors.cloud.tencent.com/gradle/gradle-<ver>-bin.zip`
+    （可自定义 URL，官方地址 `https://services.gradle.org/distributions/gradle-<ver>-bin.zip`），
+    解压去掉顶层目录、打补丁后落到 `files/toolchains/gradle-<ver>/`。
+  - 入口：项目列表页脚版本行（「点此配置工具链」）和编辑器 `⋯` 菜单「工具链设置（JDK / Gradle）」。
+  - 注意：Gradle 9 与 AGP 8.7.2 不兼容，建议 8.x；JDK 21 最稳。切换/升级后首次启动会重解 m2（版本 4）。
 
 ## 它做了什么
 

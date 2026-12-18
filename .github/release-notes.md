@@ -8,7 +8,25 @@
 - 想用 `/sdcard` 当工作区，需要授予「所有文件访问权限」；只玩私有目录可以不授
 - debug 签名，可以直接覆盖升级；**和旧包 `com.termide` 不互通**（包名已改）
 
-## 这一版更新（v1.11）
+## 这一版更新（v1.12）
+
+- **安装 APK**：编辑器 `⋯` 菜单和欢迎页新增「安装 APK」，自动找当前工程 `app/build/outputs/apk` 下的构建产物
+  （多个时让你选），通过系统安装器直接安装；Android 8+ 首次会引导去打开「允许安装未知应用」，返回后自动继续。
+  用自带的只读 `ApkProvider` 走 `content://`，不暴露 `file://`。
+- **打开项目默认进 Activity 源码**：从项目列表 / 新建向导进工程时，自动在编辑器里打开 `MainActivity.java`
+  （Kotlin 工程是 `MainActivity.kt`；找不到就退到第一个 `*Activity.*` / `.kt` / `.java`），不用再自己去文件树里翻。
+- **开始支持 Kotlin**：新建项目向导的「开发语言」可以选 Java / Kotlin；Kotlin 会生成 `MainActivity.kt`
+  （空活动 / 计数器 / 登录页三套模板都有 Kotlin 版）、`build.gradle` 挂上 Kotlin 2.0.21 插件；
+  离线仓库的 seed 新增「Kotlin 链路」工程，把 KGP、编译器、stdlib 全部打进 m2（`M2_VERSION` 升到 4，升级会重解一次离线仓库）。
+- **自定义 Gradle / JDK 版本**：项目列表页脚和编辑器菜单都能进「工具链设置」：
+  - JDK：默认从 Termux 镜像源（默认清华 TUNA，可改成官方源）按 `openjdk-<版本>` 下载 aarch64 deb
+    （17 / 21 / 25），也支持自定义 URL（deb 或 zip）；手机上用纯 Java 解 ar + data.tar.xz + tar
+    （自带 xz 库），裁掉 jmods/demo/man/include，补齐 shim 库和 cacerts。
+  - Gradle：填版本号从镜像下载 `gradle-<版本>-bin.zip`（默认腾讯云镜像，也可自定义 URL / 官方地址）。
+  - 已安装列表点一行即可切换，随时切回内置 JDK 17 / Gradle 8.11.1；切换后回编辑器自动重跑 Bootstrap 并重启终端会话。
+- 其余内容与 v1.11 相同。
+
+## v1.11 更新
 
 - **修掉「升级到 1.10 后构建仍报缺 kotlin-reflect 1.9.20」**
   1.10 的 APK 里已经带了补好的离线仓库，但 `Bootstrap.stepRepos()` 发现手机上旧 m2 目录的

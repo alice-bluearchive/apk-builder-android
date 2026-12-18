@@ -58,5 +58,11 @@ android {
     }
 }
 
-// 这一阶段的 App 不依赖任何第三方库：终端渲染、ANSI 解析、软键盘输入
+dependencies {
+    // 纯 Java 的 XZ 解压（org.tukaani:xz 1.9，约 115 KB）：下载 Termux openjdk deb 后
+    // 要在手机上解 data.tar.xz，Android 没有内置 xz；直接放 app/libs 里，不走 Maven 解析。
+    implementation(files("libs/xz-1.9.jar"))
+}
+
+// 除 xz 解压库外不依赖任何第三方库：终端渲染、ANSI 解析、软键盘输入
 // 全部用 framework API 自己写，构建链上除 AGP 外零依赖。

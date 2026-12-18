@@ -38,6 +38,7 @@ import com.apkbuilder.studio.terminal.TerminalEmulator;
 import com.apkbuilder.studio.terminal.TerminalInput;
 import com.apkbuilder.studio.terminal.TerminalSession;
 import com.apkbuilder.studio.terminal.TerminalView;
+import com.apkbuilder.studio.toolchain.ToolchainManager;
 import com.apkbuilder.studio.ui.CodeEditor;
 import com.apkbuilder.studio.ui.DiffView;
 import com.apkbuilder.studio.ui.FileTreeView;
@@ -164,6 +165,11 @@ public final class MainActivity extends Activity {
     private boolean drawerOpen;
     /** 刚从系统设置页回来，等 onResume 里复查存储权限 */
     private boolean pendingStorage;
+    /** 等用户在系统设置里打开「安装未知应用」后要装的 APK */
+    private String pendingInstallApk;
+    /** 当前 Bootstrap 加载时的工具链代次；设置页切了 JDK / Gradle 后它变了就重启会话 */
+    private int toolchainGen = -1;
+    private static final int REQ_INSTALL = 0x5301;
     private boolean selecting;
 
     private final TabBar.Listener tabListener = new TabBar.Listener() {
@@ -222,6 +228,8 @@ public final class MainActivity extends Activity {
         applyTwState();
         selectTab(-1);
         initExtensions();
+        /* 从项目列表 / 新建向导进来的：默认把入口 Activity 的源码打开（MainActivity.java / .kt） */
+        if (openedProject != null) openEntryFile(openedProject);
 
         term.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
             @Override
@@ -751,7 +759,7 @@ public final class MainActivity extends Activity {
         box.addView(sub, slp);
 
         TextView info = new TextView(this);
-        info.setText("Gradle 8.11.1 · JDK 17 · SDK 35");
+        info.setText(ToolchainManager.gradleLabel(this) + " · " + ToolchainManager.jdkLabel(this) + " · SDK 35");
         info.setTextSize(9.5f);
         info.setTypeface(Typeface.MONOSPACE);
         info.setTextColor(Theme.TEXT_FAINT);
@@ -776,6 +784,7 @@ public final class MainActivity extends Activity {
         blp2.topMargin = dp(10);
         box.addView(btns2, blp2);
 
+        btns2.addView(welcomeBtn("安装 APK", false, v -> installBuiltApk()));
         btns2.addView(welcomeBtn("新建文件", false, v -> {
             File home = bootstrap != null ? bootstrap.getHome() : new File(getFilesDir(), "home");
             showNewDialog(home);
@@ -993,6 +1002,19 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (ext != null) ext.setActivity(this);
+        /* 从「安装未知应用」设置页回来：权限开了就继续装刚才那个 APK */
+        if (pendingInstallApk != null && (Build.VERSION.SDK_INT < 26
+                || getPackageManager().canRequestPackageInstalls())) {
+            String p = pendingInstallApk;
+            pendingInstallApk = null;
+            startApkInstaller(new File(p));
+        }
+        /* 从工具链设置页回来：JDK / Gradle 换了就重跑 Bootstrap 并重启会话 */
+        if (bootstrap != null && toolchainGen >= 0 && ToolchainManager.generation(this) != toolchainGen) {
+            toolchainGen = ToolchainManager.generation(this);
+            reloadToolchain();
+            return;
+        }
         if (!pendingStorage || !Storage.hasAccess(this)) return;
         pendingStorage = false;
         onStorageGranted();
@@ -1005,6 +1027,12 @@ public final class MainActivity extends Activity {
         if (req == Storage.REQ_MANAGE && pendingStorage && Storage.hasAccess(this)) {
             pendingStorage = false;
             onStorageGranted();
+        }
+        if (req == REQ_INSTALL && pendingInstallApk != null && Build.VERSION.SDK_INT >= 26
+                && getPackageManager().canRequestPackageInstalls()) {
+            String p = pendingInstallApk;
+            pendingInstallApk = null;
+            startApkInstaller(new File(p));
         }
     }
 
@@ -1268,6 +1296,7 @@ public final class MainActivity extends Activity {
     private void startBootstrap() {
         /* 先在这里建好：抽屉要读 getHome()，后台线程赋值主线程不一定看得见 */
         bootstrap = new Bootstrap(this);
+        toolchainGen = ToolchainManager.generation(this);
 
         final Bootstrap.Progress progress = text -> runOnUiThread(() -> {
             emu.appendText(text + "\r\n");
@@ -1277,7 +1306,8 @@ public final class MainActivity extends Activity {
 
         new Thread(() -> {
             progress.line("\u001b[38;5;39mAPK Builder Studio\u001b[0m  "
-                    + "Termux bash · JDK 17 · Android SDK · Gradle 8.11.1");
+                    + ToolchainManager.gradleLabel(MainActivity.this) + " · "
+                    + ToolchainManager.jdkLabel(MainActivity.this) + " · Android SDK");
             progress.line("\u001b[38;5;244m首次启动要解压约 350 MB 用户态，之后不再重复\u001b[0m");
             progress.line("");
             String err = bootstrap.run(progress);
@@ -1595,6 +1625,8 @@ public final class MainActivity extends Activity {
         final List<Runnable> actions = new ArrayList<>();
 
         addMenu(labels, actions, "项目列表", this::backToProjects);
+        addMenu(labels, actions, "安装 APK", this::installBuiltApk);
+        addMenu(labels, actions, "工具链设置（JDK / Gradle）", this::openToolchain);
         addMenu(labels, actions, "设备存储 / 存储权限", this::requestStorageAccess);
         addMenu(labels, actions, "新建文件", () -> {
             File home = bootstrap != null ? bootstrap.getHome() : new File(getFilesDir(), "home");
@@ -1680,6 +1712,142 @@ public final class MainActivity extends Activity {
         term.postUpdate();
         setTwState(TW_COLLAPSED);
         toast("终端会话已终止");
+    }
+
+    // ============================================================ 打开工程默认文件
+
+    /** 打开工程时默认打开入口 Activity 的源码（MainActivity.java / MainActivity.kt） */
+    private void openEntryFile(File project) {
+        File f = findEntryFile(project);
+        if (f != null && f.isFile()) openFile(f);
+    }
+
+    private File findEntryFile(File project) {
+        File main = null, anyActivity = null, anyKt = null, anyJava = null;
+        for (String rel : new String[]{"app/src/main/java", "app/src/main/kotlin"}) {
+            List<File> files = new ArrayList<>();
+            collectSources(new File(project, rel), files, 0);
+            for (File f : files) {
+                String n = f.getName();
+                if (n.equals("MainActivity.java") || n.equals("MainActivity.kt")) return f;
+                if (anyActivity == null && (n.endsWith("Activity.java") || n.endsWith("Activity.kt"))) {
+                    anyActivity = f;
+                }
+                if (anyKt == null && n.endsWith(".kt")) anyKt = f;
+                if (anyJava == null && n.endsWith(".java")) anyJava = f;
+            }
+        }
+        if (anyActivity != null) return anyActivity;
+        if (anyKt != null) return anyKt;
+        return anyJava != null ? anyJava : main;
+    }
+
+    private void collectSources(File dir, List<File> out, int depth) {
+        if (dir == null || depth > 12) return;
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        java.util.Arrays.sort(kids, (a, b) -> a.getName().compareTo(b.getName()));
+        for (File k : kids) {
+            if (k.isDirectory()) collectSources(k, out, depth + 1);
+            else if (k.getName().endsWith(".java") || k.getName().endsWith(".kt")) out.add(k);
+        }
+    }
+
+    // ============================================================ 安装 APK
+
+    /** 把当前工程构建出来的 APK 交给系统安装器（菜单「安装 APK」/ 欢迎页按钮） */
+    private void installBuiltApk() {
+        File dir = projectRoot();
+        if (dir == null) {
+            toast("先打开一个工程");
+            return;
+        }
+        final List<File> apks = new ArrayList<>();
+        collectApks(new File(dir, "app/build/outputs/apk"), apks, 0);
+        if (apks.isEmpty()) {
+            toast("还没有 APK，先点 ▶ 构建一次");
+            return;
+        }
+        java.util.Collections.sort(apks, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        if (apks.size() == 1) {
+            startApkInstaller(apks.get(0));
+            return;
+        }
+        String[] items = new String[apks.size()];
+        for (int i = 0; i < apks.size(); i++) {
+            File f = apks.get(i);
+            items[i] = f.getName() + "  ·  " + (f.length() / 1024 / 1024) + " MB";
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("选择要安装的 APK")
+                .setItems(items, (d, w) -> startApkInstaller(apks.get(w)))
+                .show();
+    }
+
+    private void collectApks(File dir, List<File> out, int depth) {
+        if (dir == null || depth > 6) return;
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            if (k.isDirectory()) collectApks(k, out, depth + 1);
+            else if (k.getName().endsWith(".apk")) out.add(k);
+        }
+    }
+
+    private void startApkInstaller(File apk) {
+        if (apk == null || !apk.isFile()) {
+            toast("APK 不存在：" + (apk == null ? "?" : apk.getName()));
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            pendingInstallApk = apk.getAbsolutePath();
+            new AlertDialog.Builder(this)
+                    .setTitle("允许安装应用")
+                    .setMessage("系统要求先允许「APK Builder Studio」安装未知应用。\n"
+                            + "点「去设置」打开开关，返回后会自动继续安装。")
+                    .setPositiveButton("去设置", (d, w) -> {
+                        try {
+                            startActivityForResult(new Intent(
+                                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                            android.net.Uri.parse("package:" + getPackageName())),
+                                    REQ_INSTALL);
+                        } catch (Exception e) {
+                            toast("打不开设置页：" + e.getMessage());
+                        }
+                    })
+                    .setNegativeButton("取消", (d, w) -> pendingInstallApk = null)
+                    .show();
+            return;
+        }
+        android.net.Uri uri = ApkProvider.uriFor(apk);
+        Intent i = new Intent(Intent.ACTION_VIEW);
+        i.setDataAndType(uri, ApkProvider.MIME_APK);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        i.setClipData(android.content.ClipData.newRawUri("apk", uri));
+        try {
+            startActivity(i);
+            toast("已交给系统安装器：" + apk.getName());
+        } catch (Exception e) {
+            toast("无法启动安装器：" + e.getMessage());
+        }
+    }
+
+    // ============================================================ 工具链设置
+
+    private void openToolchain() {
+        startActivity(new Intent(this, ToolchainActivity.class));
+    }
+
+    /** 工具链切换后：收掉旧会话、重新跑 Bootstrap（重建软链与环境变量）再起新会话 */
+    private void reloadToolchain() {
+        if (session != null) {
+            session.hangup();
+            session.close();
+            session = null;
+        }
+        emu.appendText("\r\n\u001b[38;5;39m工具链已切换，重新加载环境…\u001b[0m\r\n");
+        term.postUpdate();
+        startBootstrap();
     }
 
     // ============================================================ 杂项

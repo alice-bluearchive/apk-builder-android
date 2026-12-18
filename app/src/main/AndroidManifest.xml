@@ -26,6 +26,9 @@
         android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
+    <!-- 安装自己构建出来的 APK：Android 8+ 需要用户允许「安装未知应用」 -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!--
         allowNativeHeapPointerTagging=false：
         Android 11 起，targetSdk >= 30 的 64 位进程会给 malloc 出来的指针最高字节打 tag，
@@ -42,7 +45,8 @@
         android:label="@string/app_name"
         android:largeHeap="true"
         android:requestLegacyExternalStorage="true"
-        android:theme="@style/Theme.TermIde">
+        android:theme="@style/Theme.TermIde"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".ui.ExtensionsActivity"
@@ -69,6 +73,20 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|fontScale"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- 工具链设置：自定义 JDK / Gradle 版本与下载源 -->
+        <activity
+            android:name=".ToolchainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|fontScale"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 给系统安装器只读暴露构建产物 APK（不导出，仅临时授权） -->
+        <provider
+            android:name=".ApkProvider"
+            android:authorities="com.apkbuilder.studio.apks"
+            android:exported="false"
+            android:grantUriPermissions="true" />
 
         <activity
             android:name=".MainActivity"
