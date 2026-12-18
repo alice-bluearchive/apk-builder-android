@@ -1003,12 +1003,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         if (ext != null) ext.setActivity(this);
         /* 从「安装未知应用」设置页回来：权限开了就继续装刚才那个 APK */
-        if (pendingInstallApk != null && (Build.VERSION.SDK_INT < 26
-                || getPackageManager().canRequestPackageInstalls())) {
-            String p = pendingInstallApk;
-            pendingInstallApk = null;
-            startApkInstaller(new File(p));
-        }
+        resumePendingInstall(0);
         /* 从工具链设置页回来：JDK / Gradle 换了就重跑 Bootstrap 并重启会话 */
         if (bootstrap != null && toolchainGen >= 0 && ToolchainManager.generation(this) != toolchainGen) {
             toolchainGen = ToolchainManager.generation(this);
@@ -1028,12 +1023,27 @@ public final class MainActivity extends Activity {
             pendingStorage = false;
             onStorageGranted();
         }
-        if (req == REQ_INSTALL && pendingInstallApk != null && Build.VERSION.SDK_INT >= 26
-                && getPackageManager().canRequestPackageInstalls()) {
-            String p = pendingInstallApk;
+        if (req == REQ_INSTALL && pendingInstallApk != null) {
+            resumePendingInstall(0);
+        }
+    }
+
+    /**
+     * 从「安装未知应用」设置页返回后继续装。部分 ROM 写 AppOps 开关有延迟，
+     * onResume 那一瞬间 canRequestPackageInstalls() 还是 false —— 隔 600ms 再查几次。
+     */
+    private void resumePendingInstall(int attempt) {
+        final String p = pendingInstallApk;
+        if (p == null) return;
+        if (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls()) {
             pendingInstallApk = null;
             startApkInstaller(new File(p));
+            return;
         }
+        if (attempt >= 5) return;
+        root.postDelayed(() -> {
+            if (p.equals(pendingInstallApk)) resumePendingInstall(attempt + 1);
+        }, 600);
     }
 
     @Override

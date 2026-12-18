@@ -286,6 +286,14 @@ public final class Bootstrap {
         }
         chmodExec(new File(jre, "bin"));
         copyAsset("aptools.jar", new File(jre, "lib/aptools.jar"));
+        /*
+         * 用户下载的 JDK（jdk-21 等）也得有这份 javac 入口 jar：shim 的 javac 分支按
+         * $JAVA_HOME/lib/aptools.jar 找 javacMain，缺了会报 ClassNotFoundException: javacMain
+         * （真机上用 JDK 21 构建时踩过）。
+         */
+        if (!activeJdk.equals(jre)) {
+            copyAsset("aptools.jar", new File(activeJdk, "lib/aptools.jar"));
+        }
         report(p, 18, "JDK 17 就绪");
     }
 

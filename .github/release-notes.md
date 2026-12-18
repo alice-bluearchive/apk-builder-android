@@ -8,7 +8,22 @@
 - 想用 `/sdcard` 当工作区，需要授予「所有文件访问权限」；只玩私有目录可以不授
 - debug 签名，可以直接覆盖升级；**和旧包 `com.termide` 不互通**（包名已改）
 
-## 这一版更新（v1.12）
+## 这一版更新（v1.13）
+
+- **修掉切到自定义 JDK 后构建报 `ClassNotFoundException: javacMain`**
+  自定义 JDK（如 Termux 的 openjdk-21）解压后目录里没有 `lib/aptools.jar`（javac 的入口类），
+  shim 的 javac 分支按 `$JAVA_HOME/lib/aptools.jar` 找不到类就挂了。现在每次启动都会把
+  APK 里的 `aptools.jar` 补到当前 JDK 的 `lib/` 下；JDK 21 下 `hello` 已在真机上 BUILD SUCCESSFUL。
+- **覆盖安装 App 后自定义 JDK 不再悄悄退回内置 JDK 17**
+  `ToolchainManager.jdkDir()` 原来检查 `bin/java` 是否存在，但 `bin/java` 是指向 nativeLibraryDir 的软链，
+  覆盖安装后 nativeLibraryDir 变了软链悬空 → 判定自定义 JDK 失效、退回内置。现在只认 `lib/modules`，
+  软链由 `Bootstrap.stepLinks()` 每次启动重建。
+- **「去设置」允许安装未知应用后自动继续安装更稳**
+  部分 ROM 把开关写进 AppOps 有延迟，onResume 当下 `canRequestPackageInstalls()` 可能还是 false；
+  现在返回后每 600ms 复查一次（最多 5 次），开了就自动拉起安装器。
+- 其余内容与 v1.12 相同。
+
+## v1.12 更新
 
 - **安装 APK**：编辑器 `⋯` 菜单和欢迎页新增「安装 APK」，自动找当前工程 `app/build/outputs/apk` 下的构建产物
   （多个时让你选），通过系统安装器直接安装；Android 8+ 首次会引导去打开「允许安装未知应用」，返回后自动继续。

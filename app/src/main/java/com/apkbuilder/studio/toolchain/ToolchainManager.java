@@ -89,7 +89,13 @@ public final class ToolchainManager {
         String p = prefs(c).getString("jdk", "");
         if (p != null && !p.isEmpty()) {
             File f = new File(p);
-            if (new File(f, "bin/java").isFile() && new File(f, "lib/modules").isFile()) return f;
+            /*
+             * 只认 lib/modules，别去跟 bin/java：bin/java 是指向 nativeLibraryDir 的软链，
+             * 覆盖安装 App 后 nativeLibraryDir 变了、旧软链会悬空，isFile() 跟着软链走会返回 false，
+             * 于是自定义 JDK 被静默当成失效、退回内置 JDK 17。Bootstrap.stepLinks() 每次启动
+             * 都会重新建链，所以这里只要目录本身还在就算数。
+             */
+            if (new File(f, "lib/modules").isFile()) return f;
         }
         return embeddedJdk(c);
     }
