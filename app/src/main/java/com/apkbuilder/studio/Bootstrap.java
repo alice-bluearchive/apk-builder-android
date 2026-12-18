@@ -49,8 +49,14 @@ public final class Bootstrap {
     private static final String[] GRADLE_PARTS = {"gradle.part1.zip", "gradle.part2.zip"};
     /** 离线仓库：AGP 本体 + 构建工具 + androidx 依赖，三卷的目录也是互不重叠 */
     private static final String[] M2_PARTS = {"m2agp.part1.zip", "m2agp.part2.zip", "m2.zip"};
-    /** 离线仓库版本号：2 = 改成「解压完才写标记 + 三个分卷各查哨兵」 */
-    private static final String M2_VERSION = "2";
+    /**
+     * 离线仓库版本号：
+     *   2 = 改成「解压完才写标记 + 三个分卷各查哨兵」
+     *   3 = 资产里补了 kotlin-reflect 1.9.20（纯 Java 工程 / 示例 hello 构建必需）。
+     *       1.10 只换了 APK 里的资产，没动这个号，结果从 1.9 升上来的安装因为旧目录哨兵齐全
+     *       直接跳过了重解，缺的 jar 永远补不上 —— 换 m2 资产时必须同时加号或加哨兵。
+     */
+    private static final String M2_VERSION = "3";
     /**
      * 每个分卷各挑几个「最后才会被解出来」的文件当哨兵。缺任何一个就说明这棵树是半成品。
      * <p>
@@ -64,6 +70,7 @@ public final class Bootstrap {
             "org/sonatype/oss/oss-parent/9/oss-parent-9.pom",             // part2
             "org/codehaus/mojo/mojo-parent/74/mojo-parent-74.pom",        // part2
             "io/grpc/grpc-core/1.57.0/grpc-core-1.57.0.jar",              // part2
+            "org/jetbrains/kotlin/kotlin-reflect/1.9.20/kotlin-reflect-1.9.20.jar", // part2
             "androidx/appcompat/appcompat/1.7.0/appcompat-1.7.0.pom",     // m2.zip
     };
     /** 写进 gradle 启动脚本的幂等标记 */
