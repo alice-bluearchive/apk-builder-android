@@ -31,6 +31,8 @@ public final class ToolIcon extends View {
     public static final int REFRESH = 12;
     public static final int PLUS = 13;
     public static final int BACK = 14;
+    /** 命令面板：提示符 ">_"（VS Code 的命令面板图标也是这个意向） */
+    public static final int PALETTE = 15;
 
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -229,6 +231,16 @@ public final class ToolIcon extends View {
                 path.lineTo(8.2f, 12f);
                 path.lineTo(14.4f, 18.4f);
                 canvas.drawPath(path, p);
+                break;
+
+            case PALETTE:
+                stroke(2f);
+                path.reset();
+                path.moveTo(5.4f, 6.4f);
+                path.lineTo(11.2f, 12f);
+                path.lineTo(5.4f, 17.6f);
+                canvas.drawPath(path, p);
+                line(canvas, 13.4f, 17.6f, 18.8f, 17.6f);
                 break;
 
             default:

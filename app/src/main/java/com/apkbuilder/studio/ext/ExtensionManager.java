@@ -3,6 +3,7 @@ package com.apkbuilder.studio.ext;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -10,6 +11,7 @@ import android.widget.EditText;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -17,26 +19,35 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 import dalvik.system.DexClassLoader;
 
 /**
- * 扩展的扫描、加载、安装。
+ * 扩展的扫描、加载、安装、事件分发。
  *
  * 扩展 = 一个目录：manifest.json + classes.dex（可选 assets/）。
  * 用 DexClassLoader 把 classes.dex 挂到主 App 的 ClassLoader 下面，
  * 反射出 entryClass 并 cast 成 {@link IExtension}。
  *
- * 和旧工程的区别：这里不再有「侧边栏面板」这种重 UI 扩展点 —— 手机屏幕放不下，
- * 扩展目前只注册命令（出现在 ⋯ 菜单里），需要交互就用 host 提供的几个对话框。
+ * 扩展只能「注册命令」（出现在 ⋯ 菜单和命令面板里）+ 监听宿主事件，
+ * 需要交互就用 host 提供的对话框 / Quick Pick。v2 起 host 能力覆盖编辑器选区、
+ * 工程内文件读写、终端命令、扩展私有配置（见 {@link ExtensionHost}）。
  */
 public final class ExtensionManager {
 
     private static final String TAG = "TermIDE-ext";
+    private static final String STATE_PREFS = "ext_state";
+    private static final String CFG_PREFIX = "ext_cfg_";
+    /** readFile 的安全上限：4 MB，防止扩展一把读爆内存 */
+    private static final long MAX_READ = 4L * 1024 * 1024;
     private static ExtensionManager inst;
 
     public static synchronized ExtensionManager get(Context c) {
@@ -54,6 +65,18 @@ public final class ExtensionManager {
         void insertText(String text);
 
         void toast(String msg);
+
+        int[] selection();
+
+        void replaceRange(int start, int end, String text);
+
+        void setEditorText(String text);
+
+        boolean saveCurrentFile();
+
+        boolean openFile(File f);
+
+        void runInTerminal(String command);
     }
 
     public interface ImportCallback {
@@ -66,11 +89,25 @@ public final class ExtensionManager {
         public final String title;
         public final Runnable action;
         public final String extId;
+        public final String extName;
 
-        MenuItem(String title, Runnable action, String extId) {
+        MenuItem(String title, Runnable action, String extId, String extName) {
             this.title = title;
             this.action = action;
             this.extId = extId;
+            this.extName = extName;
+        }
+    }
+
+    private static final class EventSub {
+        final String extId;
+        final String event;
+        final ExtensionHost.EventListener listener;
+
+        EventSub(String extId, String event, ExtensionHost.EventListener listener) {
+            this.extId = extId;
+            this.event = event;
+            this.listener = listener;
         }
     }
 
@@ -79,6 +116,7 @@ public final class ExtensionManager {
     private final List<ExtensionInfo> installed = new ArrayList<>();
     private final List<IExtension> loaded = new ArrayList<>();
     private final List<MenuItem> menuItems = new ArrayList<>();
+    private final List<EventSub> eventSubs = new ArrayList<>();
     private final List<String> errors = new ArrayList<>();
 
     private WeakReference<Activity> activity = new WeakReference<>(null);
@@ -128,6 +166,45 @@ public final class ExtensionManager {
         return new ArrayList<>(errors);
     }
 
+    /* ============================ 启用 / 停用 ============================ */
+
+    private SharedPreferences statePrefs() {
+        return ctx.getSharedPreferences(STATE_PREFS, Context.MODE_PRIVATE);
+    }
+
+    public boolean isEnabled(String id) {
+        return statePrefs().getBoolean("on:" + id, true);
+    }
+
+    public void setEnabled(String id, boolean on) {
+        if (id == null) return;
+        statePrefs().edit().putBoolean("on:" + id, on).apply();
+        reload();
+    }
+
+    /* ============================ 事件 ============================ */
+
+    /** 宿主在关键动作后调用：file.open / file.save / project.open / build.start */
+    public void fireEvent(String event, String data) {
+        if (event == null) return;
+        final List<EventSub> snapshot;
+        synchronized (this) {
+            ensureInit();
+            if (eventSubs.isEmpty()) return;
+            snapshot = new ArrayList<>(eventSubs);
+        }
+        for (final EventSub s : snapshot) {
+            if (!event.equals(s.event)) continue;
+            ui(() -> {
+                try {
+                    s.listener.onEvent(event, data == null ? "" : data);
+                } catch (Throwable t) {
+                    Log.w(TAG, "event " + event + " in " + s.extId + " failed", t);
+                }
+            });
+        }
+    }
+
     /* ============================ 加载 ============================ */
 
     private void reloadInternal() {
@@ -139,18 +216,22 @@ public final class ExtensionManager {
         }
         loaded.clear();
         menuItems.clear();
+        eventSubs.clear();
         installed.clear();
         errors.clear();
 
         File[] kids = extRoot().listFiles();
         if (kids == null) return;
+        Arrays.sort(kids, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
         for (File k : kids) {
             if (!k.isDirectory()) continue;
             try {
                 ExtensionInfo info = ExtensionInfo.fromManifest(k);
                 File dex = new File(k, "classes.dex");
                 if (!dex.isFile() || !isDex(dex)) throw new Exception("classes.dex 缺失或格式不对");
+                info.enabled = isEnabled(info.id);
                 installed.add(info);
+                if (!info.enabled) continue;
                 loadOne(info);
             } catch (Throwable t) {
                 errors.add(k.getName() + ": " + t.getMessage());
@@ -204,6 +285,8 @@ public final class ExtensionManager {
                     copyTree(tmp, dst);
                     deleteTree(tmp);
                 }
+                /* 重新装同一个扩展时清掉「停用」状态，否则装上却不生效 */
+                statePrefs().edit().remove("on:" + info.id).apply();
 
                 main.post(() -> {
                     reload();
@@ -219,6 +302,7 @@ public final class ExtensionManager {
     public void uninstall(String id) {
         File dir = new File(extRoot(), id);
         deleteTree(dir);
+        statePrefs().edit().remove("on:" + id).apply();
         reload();
     }
 
@@ -277,6 +361,12 @@ public final class ExtensionManager {
 
     /* ============================ 宿主实现 ============================ */
 
+    /** 已经在 UI 线程就立刻执行（保证「setEditorText 后马上 saveCurrentFile」这种顺序调用生效），否则 post */
+    private void ui(Runnable r) {
+        if (Looper.myLooper() == Looper.getMainLooper()) r.run();
+        else main.post(r);
+    }
+
     private final class HostImpl implements ExtensionHost {
         private final ExtensionInfo info;
 
@@ -307,13 +397,13 @@ public final class ExtensionManager {
         @Override
         public void insertText(String text) {
             if (bridge == null || text == null) return;
-            main.post(() -> bridge.insertText(text));
+            ui(() -> bridge.insertText(text));
         }
 
         @Override
         public void registerMenuItem(String title, Runnable action) {
             if (title == null || action == null) return;
-            menuItems.add(new MenuItem(title, action, info.id));
+            menuItems.add(new MenuItem(title, action, info.id, info.name));
         }
 
         @Override
@@ -323,7 +413,8 @@ public final class ExtensionManager {
 
         @Override
         public void toast(String msg) {
-            main.post(() -> {
+            if (msg == null) return;
+            ui(() -> {
                 Activity a = activity.get();
                 if (a != null) android.widget.Toast.makeText(a, msg, android.widget.Toast.LENGTH_SHORT).show();
                 else if (bridge != null) bridge.toast(msg);
@@ -332,7 +423,7 @@ public final class ExtensionManager {
 
         @Override
         public void showMessage(String title, String message) {
-            main.post(() -> {
+            ui(() -> {
                 Activity a = activity.get();
                 if (a == null || a.isFinishing()) return;
                 new AlertDialog.Builder(a).setTitle(title).setMessage(message)
@@ -341,8 +432,37 @@ public final class ExtensionManager {
         }
 
         @Override
+        public void showMessage(String title, String message, String[] buttons, OnPick onPick) {
+            ui(() -> {
+                Activity a = activity.get();
+                if (a == null || a.isFinishing()) {
+                    if (onPick != null) onPick.onPick(-1);
+                    return;
+                }
+                if (buttons == null || buttons.length == 0) {
+                    new AlertDialog.Builder(a).setTitle(title).setMessage(message)
+                            .setPositiveButton("知道了", (d, w) -> {
+                                if (onPick != null) onPick.onPick(-1);
+                            }).show();
+                    return;
+                }
+                final boolean[] done = {false};
+                AlertDialog.Builder b = new AlertDialog.Builder(a)
+                        .setTitle(title).setMessage(message)
+                        .setItems(buttons, (d, w) -> {
+                            done[0] = true;
+                            if (onPick != null) onPick.onPick(w);
+                        });
+                b.setOnCancelListener(d -> {
+                    if (!done[0] && onPick != null) onPick.onPick(-1);
+                });
+                b.show();
+            });
+        }
+
+        @Override
         public void showInput(String title, String hint, String def, OnInput cb) {
-            main.post(() -> {
+            ui(() -> {
                 Activity a = activity.get();
                 if (a == null || a.isFinishing()) return;
                 EditText et = new EditText(a);
@@ -360,6 +480,222 @@ public final class ExtensionManager {
         @Override
         public File getExtensionDir() {
             return info.dir;
+        }
+
+        /* -------------------- v2：编辑器 -------------------- */
+
+        @Override
+        public int[] getSelection() {
+            if (bridge == null) return new int[]{-1, -1};
+            int[] s = bridge.selection();
+            return s == null ? new int[]{-1, -1} : s;
+        }
+
+        @Override
+        public void replaceSelection(String text) {
+            if (bridge == null || text == null) return;
+            ui(() -> {
+                int[] s = bridge.selection();
+                if (s == null || s[0] < 0) return;
+                bridge.replaceRange(s[0], s[1], text);
+            });
+        }
+
+        @Override
+        public void replaceRange(int start, int end, String text) {
+            if (bridge == null) return;
+            final String t = text == null ? "" : text;
+            ui(() -> bridge.replaceRange(start, end, t));
+        }
+
+        @Override
+        public void setEditorText(String text) {
+            if (bridge == null) return;
+            final String t = text == null ? "" : text;
+            ui(() -> bridge.setEditorText(t));
+        }
+
+        @Override
+        public boolean saveCurrentFile() {
+            if (bridge == null) return false;
+            if (Looper.myLooper() == Looper.getMainLooper()) return bridge.saveCurrentFile();
+            final boolean[] ok = {false};
+            final CountDownLatch latch = new CountDownLatch(1);
+            main.post(() -> {
+                try {
+                    ok[0] = bridge.saveCurrentFile();
+                } catch (Throwable t) {
+                    Log.w(TAG, "saveCurrentFile failed", t);
+                } finally {
+                    latch.countDown();
+                }
+            });
+            try {
+                latch.await(3, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            return ok[0];
+        }
+
+        /* -------------------- v2：工程内文件 -------------------- */
+
+        @Override
+        public File resolve(String relativePath) {
+            File root = getProjectRoot();
+            if (root == null || relativePath == null) return null;
+            try {
+                return inside(root.getCanonicalFile(), relativePath);
+            } catch (IOException e) {
+                return null;
+            }
+        }
+
+        @Override
+        public String[] listFiles(String relativeDir) {
+            File root = getProjectRoot();
+            if (root == null) return new String[0];
+            try {
+                File base = root.getCanonicalFile();
+                File dir = (relativeDir == null || relativeDir.isEmpty())
+                        ? base : inside(base, relativeDir);
+                if (dir == null || !dir.isDirectory()) return new String[0];
+                File[] kids = dir.listFiles();
+                if (kids == null) return new String[0];
+                String[] names = new String[kids.length];
+                for (int i = 0; i < kids.length; i++) {
+                    names[i] = kids[i].getName() + (kids[i].isDirectory() ? "/" : "");
+                }
+                Arrays.sort(names);
+                return names;
+            } catch (IOException e) {
+                return new String[0];
+            }
+        }
+
+        @Override
+        public String readFile(String relativePath) {
+            File f = resolve(relativePath);
+            if (f == null || !f.isFile()) return null;
+            if (f.length() > MAX_READ) return null;
+            try {
+                return readUtf8(f);
+            } catch (IOException e) {
+                return null;
+            }
+        }
+
+        @Override
+        public boolean writeFile(String relativePath, String content) {
+            File f = resolve(relativePath);
+            if (f == null) return false;
+            try {
+                File p = f.getParentFile();
+                if (p != null && !p.isDirectory() && !p.mkdirs() && !p.isDirectory()) return false;
+                try (FileOutputStream out = new FileOutputStream(f)) {
+                    out.write((content == null ? "" : content).getBytes(StandardCharsets.UTF_8));
+                }
+                return true;
+            } catch (IOException e) {
+                Log.w(TAG, "writeFile failed: " + relativePath, e);
+                return false;
+            }
+        }
+
+        @Override
+        public boolean openFile(String path) {
+            if (path == null || path.isEmpty()) return false;
+            File f = resolve(path);
+            if (f == null) {
+                File raw = new File(path);
+                if (raw.isAbsolute() && raw.isFile()) f = raw;
+            }
+            if (f == null || !f.isFile()) return false;
+            final File target = f;
+            ui(() -> {
+                if (bridge != null) bridge.openFile(target);
+            });
+            return true;
+        }
+
+        /* -------------------- v2：终端 / 交互 -------------------- */
+
+        @Override
+        public void runInTerminal(String command) {
+            if (command == null || command.trim().isEmpty()) return;
+            final String cmd = command.replace("\r", "").replace("\n", " ");
+            ui(() -> {
+                if (bridge != null) bridge.runInTerminal(cmd);
+            });
+        }
+
+        @Override
+        public void showQuickPick(String title, String[] items, OnPick onPick) {
+            ui(() -> {
+                Activity a = activity.get();
+                if (a == null || a.isFinishing()) {
+                    if (onPick != null) onPick.onPick(-1);
+                    return;
+                }
+                if (items == null || items.length == 0) {
+                    if (onPick != null) onPick.onPick(-1);
+                    return;
+                }
+                final boolean[] done = {false};
+                AlertDialog.Builder b = new AlertDialog.Builder(a)
+                        .setTitle(title)
+                        .setItems(items, (d, w) -> {
+                            done[0] = true;
+                            if (onPick != null) onPick.onPick(w);
+                        });
+                b.setOnCancelListener(d -> {
+                    if (!done[0] && onPick != null) onPick.onPick(-1);
+                });
+                b.show();
+            });
+        }
+
+        /* -------------------- v2：配置 / 事件 -------------------- */
+
+        @Override
+        public String getConfig(String key, String def) {
+            if (key == null) return def;
+            return ctx.getSharedPreferences(CFG_PREFIX + info.id, Context.MODE_PRIVATE)
+                    .getString(key, def);
+        }
+
+        @Override
+        public void setConfig(String key, String value) {
+            if (key == null) return;
+            ctx.getSharedPreferences(CFG_PREFIX + info.id, Context.MODE_PRIVATE)
+                    .edit().putString(key, value).apply();
+        }
+
+        @Override
+        public void onEvent(String event, EventListener listener) {
+            if (event == null || listener == null) return;
+            eventSubs.add(new EventSub(info.id, event, listener));
+        }
+    }
+
+    /** 相对路径解析到 base 之内；越界（../、绝对路径、软链跳出去）返回 null */
+    private static File inside(File baseCanon, String rel) {
+        try {
+            String b = baseCanon.getPath();
+            String c = new File(baseCanon, rel).getCanonicalPath();
+            if (c.equals(b) || c.startsWith(b + File.separator)) return new File(c);
+        } catch (IOException ignored) {
+        }
+        return null;
+    }
+
+    private static String readUtf8(File f) throws IOException {
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream(Math.max(1024, (int) f.length()));
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            return new String(bo.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 

@@ -8,7 +8,28 @@
 - 想用 `/sdcard` 当工作区，需要授予「所有文件访问权限」；只玩私有目录可以不授
 - debug 签名，可以直接覆盖升级；**和旧包 `com.termide` 不互通**（包名已改）
 
-## 这一版更新（v1.14）
+## 这一版更新（v1.15）
+
+- **命令面板（VS Code 风格）**：左侧工具条新增 `>_` 图标（⋯ 菜单也有「命令面板…」），
+  顶部输入框实时筛选所有命令——内置命令（构建、安装 APK、保存、Git 面板、扩展管理、工具链设置…）
+  和扩展注册的命令都在同一张表里，点一行即执行。
+- **扩展（插件）系统升级到 v2：从「只能注册菜单命令」变成 VS Code 式辅助 API**
+  - 编辑器：读选区 `getSelection()`、替换选区 / 任意区间 `replaceRange()`、整篇替换 `setEditorText()`、
+    立即保存 `saveCurrentFile()`；
+  - 工程文件（相对路径、越界拒绝）：`resolve` / `listFiles` / `readFile` / `writeFile` / `openFile`；
+  - 交互：Quick Pick 列表选择 `showQuickPick`、带按钮消息 `showMessage(..., buttons, cb)`；
+  - 终端：`runInTerminal("gradle clean")`；
+  - 配置与事件：按扩展隔离的 `getConfig/setConfig`；事件 `file.open` / `file.save` / `project.open` / `build.start`；
+  - 扩展管理页支持 **停用 / 启用**（持久化，停用后不加载、命令消失）、详情里列出已注册命令、查看加载错误、
+    扩展开发说明。
+  - 界面：命令面板与扩展列表都来自扩展实时注册的内容（`MenuItem` 带上来源扩展名）。
+- **新增内置示例扩展 Assist Kit（`assist.zip`）**：格式化 JSON（当前文件）、切换行注释（选中行或当前行）、
+  选区转大写 / 转小写、快速打开工程文件…（Quick Pick）、新建 README.md（工程根）、配置 README 简介、
+  插入当前时间、在终端运行 `gradle clean`、统计工程源码（app/src/main）。扩展管理页空态一键安装。
+- 旧的 Hello Snippet 示例、旧扩展二进制保持兼容（接口只增不改）。
+- `tools/sample-ext/build.sh`：一条命令编译打包示例扩展（自动挑选 SDK 里最新的 d8）。
+
+## v1.14 更新
 
 - **工程不再「应用内一份 + 复制到 sdcard 一份」，直接在 `/sdcard/TermIDE` 上操作**
   - 示例工程 `hello` 只保留 `/sdcard/TermIDE/hello` 一份，`~/hello` 改成指向它的软链

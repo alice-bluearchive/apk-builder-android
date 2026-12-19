@@ -31,6 +31,8 @@ public final class ExtensionInfo {
     public String description = "";
     public String entryClass = "";
     public File dir;
+    /** 运行状态：由 ExtensionManager 根据「扩展管理页的启用开关」填，不来自 manifest */
+    public boolean enabled = true;
 
     public static ExtensionInfo fromManifest(File extDir) throws Exception {
         File mf = new File(extDir, "manifest.json");

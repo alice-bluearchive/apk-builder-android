@@ -1,0 +1,8 @@
+{
+  "id": "assist",
+  "name": "Assist Kit",
+  "version": "1.0",
+  "author": "TermIDE",
+  "description": "VS Code 风格的辅助命令：格式化 JSON、切换行注释、选区大小写、快速打开工程文件、生成 README、源码统计、在终端跑 gradle clean。",
+  "entryClass": "com.example.assist.AssistExtension"
+}

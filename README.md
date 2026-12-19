@@ -8,8 +8,8 @@
 
 **当前版本 v1.14**：启动进项目列表（Android Studio Welcome 风格），首次启动在进度页后台解压工具链；
 新建项目向导支持 4 种项目类型、Java / Kotlin 语言与 16 色主题色并实时预览；可一键安装构建出的 APK；
-支持自定义 JDK / Gradle 版本与下载源；Android Studio 风格界面（New UI 配色）、
-设备存储工作区、Git 工具窗口、扩展系统；离线 Gradle 构建链路在真机上跑通
+支持自定义 JDK / Gradle 版本与下载源；左侧「>_」命令面板；Android Studio 风格界面（New UI 配色）、
+设备存储工作区、Git 工具窗口、可停用/卸载的插件（扩展）系统；离线 Gradle 构建链路在真机上跑通
 （AGP 8.7.2 / Gradle 8.11.1 / JDK 17 / SDK 35）。
 
 ## 下载
@@ -392,18 +392,56 @@ $PREFIX/bin/git -C <repo> -c core.quotepath=false -c safe.directory=* status --p
 列表、分组显示「已暂存 / 未暂存」、长按暂存/丢弃、点一行开一个 diff 标签页。
 diff 用 `git diff` 的原始输出渲染（`DiffView`：绿底加行、红底减行、蓝底 hunk）。
 
-## 扩展：manifest.json + classes.dex
+## 命令面板与扩展（v1.15）
 
-扩展就是一个目录：`manifest.json` + `classes.dex`（可选 assets）。用 `DexClassLoader`
-挂到主 App 的 ClassLoader 下面，反射出 `entryClass` 并 cast 成 `IExtension`。
-扩展工程里要放一份 `com.apkbuilder.studio.ext.IExtension` / `ExtensionHost` 的同包名拷贝，
-编译时不打进扩展的 dex —— 运行时由主 App 提供，和 shared library 一个思路。
+### 命令面板
 
-```sh
-javac -cp android.jar -d out src/com/apkbuilder/studio/ext/*.java src/com/example/hello/*.java
-d8 --min-api 24 --lib android.jar --output dex out/com/example/hello/*.class
-# manifest.json + dex/classes.dex 一起 zip
+左侧工具条多了一个 `>_` 图标（也可以在 ⋯ 菜单里点「命令面板…」），打开的就是 VS Code 那种
+Quick Command 面板：顶部一个输入框，下面实时过滤所有命令——内置的（构建、安装 APK、保存、
+Git 面板、扩展管理、工具链设置…）和扩展注册的命令都在同一张表里，点一行就执行。
+
+### 扩展包结构
+
+扩展就是一个目录（或一个 zip），`DexClassLoader` 把 `classes.dex` 挂到主 App 的 ClassLoader 下，
+反射出 `entryClass` 并 cast 成 `IExtension`：
+
+```
+manifest.json  { id, name, version, author, description, entryClass }
+classes.dex    d8 --min-api 24 转出来的扩展自己的类
 ```
 
-示例扩展的源码在 `tools/sample-ext/`，打好的包在 `assets/extensions/hello.zip`，
-扩展管理页的「安装示例扩展」会把它装进去。装完 ⋯ 菜单里会多出三条命令。
+扩展工程里要放一份 `com.apkbuilder.studio.ext.IExtension` / `ExtensionHost` 的同包名拷贝，
+只参与编译、不打进扩展的 dex —— 运行时由主 App 提供，和 shared library 一个思路。
+
+- 内置示例：`assets/extensions/hello.zip`（Hello Snippet，入门）与 `assets/extensions/assist.zip`
+  （Assist Kit：格式化 JSON / 切换行注释 / 选区大小写 / 快速打开工程文件 / 生成 README /
+  源码统计 / 在终端跑 gradle clean）。扩展管理页空态一键安装。
+- 扩展管理页：点一行看详情（状态、命令列表、入口类）→ 可「停用 / 启用」（停用后不加载、命令消失，
+  状态持久化）或「卸载」；`⋯` 菜单里还有「重新加载扩展」「从 /sdcard/TermIDE/store 批量安装」
+  「加载错误（N）」「扩展开发说明」。
+
+### 宿主 API（`ExtensionHost`，v2）
+
+| 分类 | 方法 | 说明 |
+| --- | --- | --- |
+| 编辑器 | `getEditorText()` · `getSelection()` · `insertText(s)` · `replaceSelection(s)` · `replaceRange(a,b,s)` · `setEditorText(s)` · `saveCurrentFile()` | 选区返回 `[start,end)`；替换只改编辑框，`saveCurrentFile()` 才落盘并触发 `file.save` |
+| 工程文件 | `getProjectRoot()` · `getCurrentFile()` · `resolve(rel)` · `listFiles(dir)` · `readFile(rel)` · `writeFile(rel,text)` · `openFile(path)` | 全是工程内相对路径，`../`、绝对路径、软链跳出一律返回 null（安全边界）；读文件上限 4 MB；`listFiles` 目录以 `/` 结尾并已排序 |
+| 交互 | `toast` · `showMessage(title,msg)` · `showMessage(title,msg,buttons,OnPick)` · `showInput` · `showQuickPick(title,items,OnPick)` | Quick Pick 就是 VS Code 的列表选择框；`OnPick` 回调下标，取消为 -1 |
+| 终端 | `runInTerminal(cmd)` | 往当前终端会话发一行命令（自动补换行），面板折叠时自动展开 |
+| 配置 | `getConfig(key,def)` · `setConfig(key,val)` | 按扩展 id 隔离的 SharedPreferences（`ext_cfg_<id>`） |
+| 事件 | `onEvent("file.open"\|"file.save"\|"project.open"\|"build.start", (event,data)->…)` | 回调在 UI 线程执行；data 是文件 / 工程绝对路径 |
+| 其它 | `registerMenuItem(title,runnable)` · `log` · `getAppContext()` · `getExtensionDir()` | 注册的命令排在 ⋯ 菜单末尾，同时进入命令面板 |
+
+约定：带「当前编辑器 / 当前工程」语义的调用在 UI 线程（命令回调、`OnPick` / `OnInput` / 事件回调里）
+立刻生效，所以 `setEditorText(...)` 后紧跟 `saveCurrentFile()` 是同一个文本；在后台线程调用会自动
+post 到 UI 线程（`saveCurrentFile()` 会等最多 3 秒拿返回值）。
+
+### 编译示例扩展
+
+```sh
+ANDROID_SDK_ROOT=/path/to/sdk bash tools/sample-ext/build.sh assist   # 或 hello
+```
+
+`build.sh` 用 `sample-ext/src` 里的接口拷贝 javac 编译 → SDK 里最新的 `build-tools/*/lib/d8.jar`
+转 dex → 打进 `app/src/main/assets/extensions/<name>.zip`（manifest + classes.dex 都在根目录）。
+注意 34.0.0 自带的 d8 解析 javac 21 编出的匿名内部类会 NPE，脚本自动挑 SDK 里最新的 d8（35/36 正常）。

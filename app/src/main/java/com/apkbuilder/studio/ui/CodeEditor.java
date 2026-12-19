@@ -185,6 +185,39 @@ public final class CodeEditor extends LinearLayout {
         focus();
     }
 
+    /** 当前选区 [start, end)（整篇偏移，已排序）；没有打开文件返回 {-1, -1} */
+    public int[] selection() {
+        if (file == null) return new int[]{-1, -1};
+        int s = text.getSelectionStart();
+        int e = text.getSelectionEnd();
+        if (s < 0 || e < 0) {
+            int n = text.length();
+            return new int[]{n, n};
+        }
+        return s <= e ? new int[]{s, e} : new int[]{e, s};
+    }
+
+    /** 用 s 替换 [start, end)；越界下标夹到合法范围。替换后光标落在新片段末尾并聚焦（扩展命令用） */
+    public void replaceRange(int start, int end, String s) {
+        if (s == null) s = "";
+        int len = text.length();
+        start = Math.max(0, Math.min(start, len));
+        end = Math.max(start, Math.min(end, len));
+        text.getText().replace(start, end, s);
+        text.setSelection(Math.min(start + s.length(), text.getText().length()));
+        focus();
+    }
+
+    /** 整篇替换编辑器内容，光标尽量停在原位置；只改编辑框不落盘（正常走 watcher：标脏 + 重着色） */
+    public void setContent(String s) {
+        int pos = text.getSelectionStart();
+        if (pos < 0) pos = 0;
+        int end = text.length();
+        text.getText().replace(0, end, s == null ? "" : s);
+        text.setSelection(Math.min(pos, text.length()));
+        focus();
+    }
+
     public void setListener(Listener l) {
         this.listener = l;
     }

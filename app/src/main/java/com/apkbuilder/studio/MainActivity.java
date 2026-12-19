@@ -40,6 +40,7 @@ import com.apkbuilder.studio.terminal.TerminalSession;
 import com.apkbuilder.studio.terminal.TerminalView;
 import com.apkbuilder.studio.toolchain.ToolchainManager;
 import com.apkbuilder.studio.ui.CodeEditor;
+import com.apkbuilder.studio.ui.CommandPalette;
 import com.apkbuilder.studio.ui.DiffView;
 import com.apkbuilder.studio.ui.FileTreeView;
 import com.apkbuilder.studio.ui.SyntaxHighlighter;
@@ -468,6 +469,9 @@ public final class MainActivity extends Activity {
 
         gitItem = stripItem(ToolIcon.BRANCH, "Git", v -> selectToolTab(TOOL_GIT));
         strip.addView(gitItem, lp(dp(Theme.TOOLBAR_W), dp(Theme.TOOLBAR_W)));
+
+        strip.addView(stripItem(ToolIcon.PALETTE, "命令面板", v -> showCommandPalette()),
+                lp(dp(Theme.TOOLBAR_W), dp(Theme.TOOLBAR_W)));
 
         strip.addView(new View(this), lpw(1, 0, 1f));
 
@@ -1111,6 +1115,7 @@ public final class MainActivity extends Activity {
         tabBar.add(f.getName(), f.getName());
         selectTab(tabs.size() - 1);
         closeDrawer();
+        fireExtEvent("file.open", f.getAbsolutePath());
     }
 
     /** 打开一个只读的 diff 标签页；同一个文件同一种 diff 只开一个 */
@@ -1297,8 +1302,66 @@ public final class MainActivity extends Activity {
             public void toast(String msg) {
                 MainActivity.this.toast(msg);
             }
+
+            /* ---------- v2：编辑器 ---------- */
+
+            @Override
+            public int[] selection() {
+                Tab t = currentTab();
+                if (t == null || t.editor == null) return new int[]{-1, -1};
+                return t.editor.selection();
+            }
+
+            @Override
+            public void replaceRange(int start, int end, String text) {
+                Tab t = currentTab();
+                if (t != null && t.editor != null) t.editor.replaceRange(start, end, text);
+            }
+
+            @Override
+            public void setEditorText(String text) {
+                Tab t = currentTab();
+                if (t != null && t.editor != null) t.editor.setContent(text);
+            }
+
+            @Override
+            public boolean saveCurrentFile() {
+                Tab t = currentTab();
+                if (t == null || t.editor == null) return false;
+                try {
+                    t.editor.save();
+                    refreshGitIfVisible();
+                    fireExtEvent("file.save", t.file.getAbsolutePath());
+                    return true;
+                } catch (Exception e) {
+                    return false;
+                }
+            }
+
+            @Override
+            public boolean openFile(File f) {
+                if (f == null || !f.isFile()) return false;
+                MainActivity.this.openFile(f);
+                return true;
+            }
+
+            @Override
+            public void runInTerminal(String command) {
+                if (session == null) {
+                    toast("终端还没起来，稍等一下");
+                    return;
+                }
+                if (twState == TW_COLLAPSED) setTwState(TW_NORMAL);
+                session.write(command + "\n");
+            }
         });
         ext.ensureInit();
+        if (openedProject != null) fireExtEvent("project.open", openedProject.getAbsolutePath());
+    }
+
+    /** 通知扩展：file.open / file.save / project.open / build.start */
+    private void fireExtEvent(String event, String data) {
+        if (ext != null) ext.fireEvent(event, data);
     }
 
     // ============================================================ 启动
@@ -1407,6 +1470,7 @@ public final class MainActivity extends Activity {
         }
         session.write(cmd + "\n");
         showIme();
+        fireExtEvent("build.start", dir.getAbsolutePath());
     }
 
     /** 当前打开的工程；没有就从当前文件往上找，再退回内置示例 */
@@ -1489,6 +1553,7 @@ public final class MainActivity extends Activity {
             t.editor.save();
             toast("已保存 " + t.title);
             refreshGitIfVisible();
+            fireExtEvent("file.save", t.file.getAbsolutePath());
         } catch (Exception e) {
             toast("保存失败：" + e.getMessage());
         }
@@ -1508,6 +1573,7 @@ public final class MainActivity extends Activity {
                 try {
                     t.editor.save();
                     n++;
+                    fireExtEvent("file.save", t.file.getAbsolutePath());
                 } catch (Exception e) {
                     toast(t.title + " 保存失败：" + e.getMessage());
                 }
@@ -1641,7 +1707,31 @@ public final class MainActivity extends Activity {
     private void showMenu() {
         final List<String> labels = new ArrayList<>();
         final List<Runnable> actions = new ArrayList<>();
+        collectCommands(false, labels, actions);
+        new AlertDialog.Builder(this)
+                .setItems(labels.toArray(new String[0]), (d, w) -> actions.get(w).run())
+                .show();
+    }
 
+    /** 命令面板（Ctrl+Shift+P）：同一张命令表，带输入筛选 */
+    private void showCommandPalette() {
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+        collectCommands(true, labels, actions);
+        CommandPalette.show(this, labels.toArray(new String[0]), actions.toArray(new Runnable[0]));
+    }
+
+    /**
+     * 内置命令 + 扩展注册的命令。
+     * palette=false 给 ⋯ 菜单用（原样）；palette=true 给命令面板用（补上「构建工程」，
+     * 扩展命令后面标出来源扩展名，不显示「命令面板」自己）。
+     */
+    private void collectCommands(boolean palette, List<String> labels, List<Runnable> actions) {
+        if (palette) {
+            addMenu(labels, actions, "构建工程（gradle assembleDebug）", this::runBuild);
+        } else {
+            addMenu(labels, actions, "命令面板…", this::showCommandPalette);
+        }
         addMenu(labels, actions, "项目列表", this::backToProjects);
         addMenu(labels, actions, "安装 APK", this::installBuiltApk);
         addMenu(labels, actions, "工具链设置（JDK / Gradle）", this::openToolchain);
@@ -1665,17 +1755,18 @@ public final class MainActivity extends Activity {
         addMenu(labels, actions, "关闭终端面板", () -> setTwState(TW_COLLAPSED));
         addMenu(labels, actions, openedProject != null ? "关闭工程" : "退出", this::finish);
 
-        /* 扩展注册的命令排在最后，前缀一个小点区分开 */
+        /* 扩展注册的命令排在最后；菜单里前缀一个小点，面板里标来源扩展名 */
         if (ext != null) {
             for (final ExtensionManager.MenuItem m : ext.menuItems()) {
-                labels.add("\u00B7 " + m.title);
+                if (palette) {
+                    labels.add(m.title + "  \u00B7  " + (m.extName == null || m.extName.isEmpty()
+                            ? m.extId : m.extName));
+                } else {
+                    labels.add("\u00B7 " + m.title);
+                }
                 actions.add(m.action);
             }
         }
-
-        new AlertDialog.Builder(this)
-                .setItems(labels.toArray(new String[0]), (d, w) -> actions.get(w).run())
-                .show();
     }
 
     private static void addMenu(List<String> labels, List<Runnable> actions,

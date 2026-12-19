@@ -87,6 +87,7 @@ public final class ExtensionsActivity extends Activity {
                 + "扩展包是一个 zip：\n"
                 + "  manifest.json   —— id / name / version / entryClass\n"
                 + "  classes.dex     —— 用 d8 从 jar 转出来\n\n"
+                + "装好后命令会出现在 ⋯ 菜单和左侧「>_」命令面板里。\n"
                 + "点右上角「安装」选一个 zip 就能装上。");
 
         LinearLayout emptyBox = new LinearLayout(this);
@@ -96,16 +97,35 @@ public final class ExtensionsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView sample = new TextView(this);
-        sample.setText("安装示例扩展");
+        sample.setText("安装示例扩展（Hello Snippet）");
         sample.setTextSize(11.5f);
         sample.setTextColor(Theme.ACCENT);
         sample.setGravity(Gravity.CENTER);
         sample.setPadding(dp(16), dp(12), dp(16), dp(12));
-        sample.setOnClickListener(v -> installSample());
+        sample.setOnClickListener(v -> installBundled("extensions/hello.zip", "Hello Snippet"));
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.topMargin = dp(10);
+        slp.topMargin = dp(14);
         emptyBox.addView(sample, slp);
+
+        TextView assist = new TextView(this);
+        assist.setText("安装辅助工具包（Assist Kit）");
+        assist.setTextSize(11.5f);
+        assist.setTextColor(Theme.ACCENT);
+        assist.setGravity(Gravity.CENTER);
+        assist.setPadding(dp(16), dp(6), dp(16), dp(12));
+        assist.setOnClickListener(v -> installBundled("extensions/assist.zip", "Assist Kit"));
+        emptyBox.addView(assist);
+
+        TextView note = new TextView(this);
+        note.setText("Assist Kit：格式化 JSON / 切换行注释 / 选区大小写 / 快速打开文件 /\n"
+                + "生成 README / 源码统计 / 在终端跑 gradle clean");
+        note.setTextSize(10f);
+        note.setTextColor(Theme.TEXT_FAINT);
+        note.setGravity(Gravity.CENTER);
+        note.setLineSpacing(dp(2), 1f);
+        emptyBox.addView(note, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         body.addView(emptyBox, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -117,22 +137,23 @@ public final class ExtensionsActivity extends Activity {
 
     private View emptyBoxRef;
 
-    /** 内置的示例扩展：assets/extensions/hello.zip，装完就能在 ⋯ 菜单里看到三条命令 */
-    private void installSample() {
-        File tmp = new File(getCacheDir(), "hello.zip");
-        try (InputStream in = getAssets().open("extensions/hello.zip");
+    /** 内置的示例扩展：assets/extensions/*.zip，装完就在 ⋯ 菜单 / 命令面板里出现对应命令 */
+    private void installBundled(String asset, String label) {
+        File tmp = new File(getCacheDir(), "bundled_ext.zip");
+        try (InputStream in = getAssets().open(asset);
              OutputStream out = new FileOutputStream(tmp)) {
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         } catch (Exception e) {
-            toast("读取示例失败：" + e.getMessage());
+            toast("读取 " + label + " 失败：" + e.getMessage());
             return;
         }
+        toast("正在安装 " + label + "…");
         ext.importZip(tmp, new ExtensionManager.ImportCallback() {
             @Override
             public void onSuccess(ExtensionInfo info) {
-                toast("已安装 " + info.name);
+                toast("已安装 " + info.name + "（" + info.version + "）");
                 reload();
             }
 
@@ -199,23 +220,59 @@ public final class ExtensionsActivity extends Activity {
     }
 
     private void showMore() {
-        String[] items = {"从 store 目录批量安装", "重新加载扩展", "扩展安装位置"};
+        final List<String> items = new ArrayList<>();
+        items.add("从 store 目录批量安装");
+        items.add("重新加载扩展");
+        items.add("扩展安装位置");
+        items.add("扩展开发说明");
+        final List<String> errs = ext.errors();
+        if (!errs.isEmpty()) items.add("加载错误（" + errs.size() + "）");
         new AlertDialog.Builder(this)
-                .setItems(items, (d, w) -> {
-                    if (w == 0) installFromStore();
-                    else if (w == 1) {
+                .setItems(items.toArray(new String[0]), (d, w) -> {
+                    String picked = items.get(w);
+                    if ("从 store 目录批量安装".equals(picked)) installFromStore();
+                    else if ("重新加载扩展".equals(picked)) {
                         ext.reload();
                         reload();
                         toast("已重新加载");
-                    } else {
+                    } else if ("扩展安装位置".equals(picked)) {
                         new AlertDialog.Builder(this)
                                 .setTitle("扩展目录")
                                 .setMessage(ext.extRoot().getAbsolutePath()
                                         + "\n\n扩展是普通的目录，直接删掉也能卸载。")
                                 .setPositiveButton("知道了", null)
                                 .show();
+                    } else if ("扩展开发说明".equals(picked)) {
+                        showDevNotes();
+                    } else {
+                        StringBuilder sb = new StringBuilder();
+                        for (String e : ext.errors()) sb.append("· ").append(e).append('\n');
+                        new AlertDialog.Builder(this)
+                                .setTitle("加载错误")
+                                .setMessage(sb.toString().trim())
+                                .setPositiveButton("知道了", null)
+                                .show();
                     }
                 })
+                .show();
+    }
+
+    private void showDevNotes() {
+        String msg = "扩展包 = zip：\n"
+                + "  manifest.json  {id,name,version,author,description,entryClass}\n"
+                + "  classes.dex    用 d8 从 class 转出来（--min-api 24）\n\n"
+                + "入口类实现 com.apkbuilder.studio.ext.IExtension：\n"
+                + "  onLoad(ExtensionHost host) 里用 host 注册命令 / 监听事件\n"
+                + "  host.registerMenuItem(title, runnable)\n\n"
+                + "宿主 API 覆盖：编辑器选区与替换、工程内文件读写、\n"
+                + "终端命令、Quick Pick / 输入框 / 带按钮消息、扩展配置、\n"
+                + "事件（file.open / file.save / project.open / build.start）。\n\n"
+                + "示例源码与打包脚本：仓库 tools/sample-ext/{src,build.sh}\n"
+                + "（hello = 入门，assist = 格式化 JSON / 注释 / 快速打开 等）";
+        new AlertDialog.Builder(this)
+                .setTitle("扩展开发说明")
+                .setMessage(msg)
+                .setPositiveButton("知道了", null)
                 .show();
     }
 
@@ -307,10 +364,22 @@ public final class ExtensionsActivity extends Activity {
     /* ---------------- 详情 ---------------- */
 
     private void showDetail(final ExtensionInfo info) {
+        StringBuilder cmds = new StringBuilder();
+        int n = 0;
+        if (info.enabled) {
+            for (ExtensionManager.MenuItem m : ext.menuItems()) {
+                if (info.id.equals(m.extId)) {
+                    cmds.append("\n  · ").append(m.title);
+                    n++;
+                }
+            }
+        }
         String msg = "id: " + info.id
                 + "\n版本: " + info.version
                 + (info.author.isEmpty() ? "" : "\n作者: " + info.author)
+                + "\n状态: " + (info.enabled ? "已启用 · " + n + " 个命令" : "已停用")
                 + "\n入口: " + info.entryClass
+                + (cmds.length() > 0 ? "\n命令:" + cmds : "")
                 + (info.description.isEmpty() ? "" : "\n\n" + info.description);
 
         new AlertDialog.Builder(this)
@@ -326,6 +395,11 @@ public final class ExtensionsActivity extends Activity {
                         })
                         .setNegativeButton("取消", null)
                         .show())
+                .setNeutralButton(info.enabled ? "停用" : "启用", (d, w) -> {
+                    ext.setEnabled(info.id, !info.enabled);
+                    reload();
+                    toast(info.enabled ? "已停用 " + info.name : "已启用 " + info.name);
+                })
                 .setNegativeButton("关闭", null)
                 .show();
     }
@@ -416,9 +490,11 @@ public final class ExtensionsActivity extends Activity {
             String m = "v" + i.version;
             if (!i.author.isEmpty()) m += "  ·  " + i.author;
             m += "  ·  " + i.id;
+            if (!i.enabled) m += "  ·  已停用";
             meta.setText(m);
             desc.setText(i.description);
             desc.setVisibility(i.description.isEmpty() ? GONE : VISIBLE);
+            setAlpha(i.enabled ? 1f : 0.5f);
         }
     }
 
