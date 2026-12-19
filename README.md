@@ -6,7 +6,7 @@
 > 原名 TermIDE，v1.3 起包名改为 `com.apkbuilder.studio`、应用名改为 **APK Builder Studio**。
 > 代码目录、仓库名还留着 TermIde 的叫法，指的都是同一个东西。
 
-**当前版本 v1.14**：启动进项目列表（Android Studio Welcome 风格），首次启动在进度页后台解压工具链；
+**当前版本 v1.15**：启动进项目列表（Android Studio Welcome 风格），首次启动在进度页后台解压工具链；
 新建项目向导支持 4 种项目类型、Java / Kotlin 语言与 16 色主题色并实时预览；可一键安装构建出的 APK；
 支持自定义 JDK / Gradle 版本与下载源；左侧「>_」命令面板；Android Studio 风格界面（New UI 配色）、
 设备存储工作区、Git 工具窗口、可停用/卸载的插件（扩展）系统；离线 Gradle 构建链路在真机上跑通
