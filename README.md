@@ -105,7 +105,8 @@ CI 在发版前会替你把三件事验一遍，任何一件不过就直接红�
   SDK / Gradle / 离线 Maven 仓库，带总进度条、当前步骤和最近日志；解完自动切到项目列表。
   之后再启动会先做一次静态检查（版本标记 + 哨兵文件，`Bootstrap.isReady()`），就绪就直接进列表。
 - 项目列表扫描三处：`/sdcard/TermIDE`、应用私有 `files/projects`（未授权存储时新项目的落点）、
-  `files/home`（内置示例 `hello`）。按最近打开时间排序，每张卡片带迷你手机示意图
+  `files/home`（内置示例 `hello`；有存储权限时它只是指向 `/sdcard/TermIDE/hello` 的软链）。
+  按最近打开时间排序，每张卡片带迷你手机示意图
   （`ui/ProjectPreviewView`，模板 + 主题色）、类型标签和包名。
 - 「新建项目」进向导（`NewProjectActivity`）：
   - **项目类型**：空活动 / 计数器 / 登录页 / 空白工程，四种都只用 framework API，离线仓库必编过；
@@ -171,7 +172,7 @@ CI 在发版前会替你把三件事验一遍，任何一件不过就直接红�
 | 离线 AGP | `m2agp.part{1,2}.zip` + `m2.zip` → `files/m2`（AGP 8.7.2、工具链 31.7.2、r8 8.13.17、androidx）；`$GRADLE_USER_HOME/init.d` 自动挂载 |
 | Git | Termux 官方 `git` 2.56.1：`libgit.so` + `libgit_remote_http.so`（自带 `libcurl` / `openssl 4` / `libssh2`），`https://`、`git://`、本地路径都能拉；面板解析 `--porcelain=v1 -z` |
 | 文件树 | `ui/FileTreeView`：把树拍平成带 depth 的 List 交给 ListView；**每一行是一个 View，箭头/图标/文件名画在同一块画布上**，所有 y 由同一个 `cy` 推出，基线用 `cy - (ascent+descent)/2`，不会出现图标与文字差 1~2dp |
-| 设备存储 | `Storage` + `MANAGE_EXTERNAL_STORAGE`：`/sdcard/TermIDE` 工作区，示例工程复制一份过去；`~/sdcard`、`~/workspace` 两条软链，终端里直接 `cd ~/sdcard` |
+| 设备存储 | `Storage` + `MANAGE_EXTERNAL_STORAGE`：工程直接放在 `/sdcard/TermIDE`（不复制、不留第二份）；`~/hello`、`~/sdcard`、`~/workspace` 三条软链分别指向示例工程、设备存储根、工作区，终端里直接 `cd ~/sdcard` |
 | 编辑器 | `ui/CodeEditor`：左边独立的 Gutter View 画行号，右边 EditText 软换行；`ui/SyntaxHighlighter` 是手写的顺序扫描器，防抖 180 ms 整篇重着色 |
 
 ## 为什么可执行文件都是软链
@@ -266,8 +267,10 @@ CI 在发版前会替你把三件事验一遍，任何一件不过就直接红�
   10 及以下看运行时权限；`Storage.request()` 依次尝试
   `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION` → `ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION`
   → 应用详情页（有些 ROM 会把前两个裁掉）
-- 授权后 `Bootstrap.ensureWorkspace()`：建 `/sdcard/TermIDE`、把 `~/hello` 复制过去、
-  在 `~` 下建 `sdcard` 和 `workspace` 两条软链
+- 授权后 `Bootstrap.ensureWorkspace()`：建 `/sdcard/TermIDE`；示例工程只在 sdcard 上留一份
+  （`/sdcard/TermIDE/hello`，私有目录里的旧副本删掉，`~/hello` 换成指向它的软链）；
+  未授权期间建在 `files/projects` 里的工程搬到工作区（`build/`、`.gradle/` 不搬）；
+  最后在 `~` 下建 `sdcard` 和 `workspace` 两条软链
 
 **HOME 为什么没搬过去**：JDK、Gradle 缓存、pty 都依赖私有目录，`/sdcard` 是 `noexec`，
 而且 FUSE 的文件锁/权限语义和 ext4 不一样。所以 HOME 留在私有目录，只把「给人看的工程」

@@ -26,7 +26,8 @@ import java.util.regex.Pattern;
  * 项目的发现、创建与「最近打开」记录。
  *
  * 扫描三处：/sdcard/TermIDE（设备存储工作区）、应用私有 projects/（未授权存储时的落点）、
- * 以及 files/home（内置示例 hello 就在那里）。同一个目录（规范化路径）只出现一次。
+ * 以及 files/home（内置示例 hello 在这里；有存储权限时它只是指向 /sdcard/TermIDE/hello 的软链）。
+ * 同一个目录（规范化路径）只出现一次。授权存储后私有 projects/ 里的工程会被搬进工作区。
  */
 public final class ProjectStore {
 

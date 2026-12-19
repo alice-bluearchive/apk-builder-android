@@ -8,7 +8,17 @@
 - 想用 `/sdcard` 当工作区，需要授予「所有文件访问权限」；只玩私有目录可以不授
 - debug 签名，可以直接覆盖升级；**和旧包 `com.termide` 不互通**（包名已改）
 
-## 这一版更新（v1.13）
+## 这一版更新（v1.14）
+
+- **工程不再「应用内一份 + 复制到 sdcard 一份」，直接在 `/sdcard/TermIDE` 上操作**
+  - 示例工程 `hello` 只保留 `/sdcard/TermIDE/hello` 一份，`~/hello` 改成指向它的软链
+    （终端里 `cd ~/hello` 和文件管理器里看到的是同一个目录）；旧安装留在私有目录里的那份连同 `build/` 一并清掉。
+  - 还没授权存储权限时建在应用私有 `files/projects` 里的工程，授权后自动搬进 `/sdcard/TermIDE`
+    （`build/`、`.gradle/`、`.kotlin/` 这些产物不搬，到新位置重新编即可），不再占双份空间。
+  - 新建项目照旧直接建在 `/sdcard/TermIDE/<项目名>`；`▶` 构建对软链路径也会先规范化再决定工程缓存位置。
+- 其余内容与 v1.13 相同。
+
+## v1.13 更新
 
 - **修掉切到自定义 JDK 后构建报 `ClassNotFoundException: javacMain`**
   自定义 JDK（如 Termux 的 openjdk-21）解压后目录里没有 `lib/aptools.jar`（javac 的入口类），

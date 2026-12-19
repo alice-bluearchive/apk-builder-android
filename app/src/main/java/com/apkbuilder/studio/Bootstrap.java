@@ -599,9 +599,62 @@ public final class Bootstrap {
      * 那个脚本挂上去，这也是判断「离线仓库是否生效」最直接的信号。
      */
     private void stepSample(Progress p) throws IOException {
-        File dir = new File(home, "hello");
-        if (new File(dir, "app/src/main/AndroidManifest.xml").isFile()) return;
+        if (ensureSample()) {
+            p.line("› 示例工程已就位：~/hello（cd ~/hello && gradle assembleDebug）");
+        }
+    }
 
+    private static boolean sampleComplete(File dir) {
+        return new File(dir, "app/src/main/AndroidManifest.xml").isFile();
+    }
+
+    /**
+     * 示例工程只留一份，直接在 /sdcard/TermIDE/hello 上（有存储权限时）：
+     *   - ~/hello 改成指向它的软链，终端里 cd ~/hello 与文件管理器里 /sdcard/TermIDE/hello
+     *     是同一个目录，不再「应用内一份 + 复制到 sdcard 一份」白占两倍空间；
+     *   - 旧安装留在私有目录里的 ~/hello（连同 build/）在 sdcard 那份完整后直接删掉；
+     *   - 还没授权存储权限时照旧放 ~/hello，等授权后由 {@link #ensureWorkspace()} 搬过去。
+     * 返回 true 表示这次新建/搬迁了工程。
+     */
+    private boolean ensureSample() throws IOException {
+        File priv = new File(home, "hello");
+        boolean ext = Storage.hasAccess(ctx);
+        boolean fresh = false;
+
+        if (ext) {
+            if (!workspace.isDirectory() && !workspace.mkdirs() && !workspace.isDirectory()) {
+                throw new IOException("无法创建 " + workspace);
+            }
+            File target = new File(workspace, "hello");
+            if (!sampleComplete(target)) {
+                if (sampleComplete(priv) && !Fs.isSymlink(priv)) {
+                    /* 老安装：私有目录里已经有一份（用户可能改过），搬到 sdcard；
+                     * build/、.gradle/ 这些产物不跟着搬，到新位置重新编即可 */
+                    Fs.copyProjectTree(priv, target);
+                } else {
+                    writeSample(target);
+                }
+                fresh = true;
+            }
+            /* 不管原来是真的私有目录还是旧软链，都换成指向 sdcard 那份的软链 */
+            Fs.deleteTree(priv);
+            try {
+                Fs.forceLink(priv, target);
+            } catch (ErrnoException e) {
+                throw new IOException("建示例软链失败：" + e.getMessage());
+            }
+        } else {
+            if (Fs.isSymlink(priv)) Fs.deleteTree(priv);   // 权限被收回后残留的悬空软链
+            if (!sampleComplete(priv)) {
+                writeSample(priv);
+                fresh = true;
+            }
+        }
+        return fresh;
+    }
+
+    /** 把示例工程写进 dir（目录不存在会先建好） */
+    private void writeSample(File dir) throws IOException {
         writeText(new File(dir, "settings.gradle"),
                 "rootProject.name = 'hello'\n"
                         + "include ':app'\n");
@@ -673,15 +726,13 @@ public final class Bootstrap {
                         + "        setContentView(tv);\n"
                         + "    }\n"
                         + "}\n");
-
-        p.line("› 示例工程已就位：~/hello（cd ~/hello && gradle assembleDebug）");
     }
 
     /**
      * 设备存储工作区。
      *
      * HOME 仍然留在私有目录：JDK、Gradle 缓存、pty 都依赖它，搬出去会踩 noexec 和文件锁。
-     * 但工程文件要能在文件管理器 / 数据线里看到，所以在 /sdcard/TermIDE 建一个工作区，
+     * 但工程文件要能在文件管理器 / 数据线里看到，所以工程直接放在 /sdcard/TermIDE，
      * 并在 ~ 下放两条软链：~/sdcard → 设备存储根，~/workspace → 工作区。
      * 终端里 `cd ~/sdcard` 就能进，bash 是 fork 出来的，继承同样的访问权。
      */
@@ -691,18 +742,15 @@ public final class Bootstrap {
             return;
         }
         try {
-            boolean fresh = !new File(workspace, "hello").isDirectory();
             ensureWorkspace();
-            if (fresh) {
-                p.line("› 设备存储工作区：/sdcard/TermIDE（终端里 ~/sdcard 直达）");
-            }
+            p.line("› 设备存储工作区：/sdcard/TermIDE（终端里 ~/sdcard 直达）");
         } catch (Exception e) {
             p.line("\u001b[38;5;214m!\u001b[0m 工作区初始化失败：" + e.getMessage());
         }
     }
 
     /**
-     * 建工作区、把示例工程复制一份过去、在 ~ 下建软链。
+     * 建工作区、把示例工程与私有目录里的工程搬进 /sdcard/TermIDE、在 ~ 下建软链。
      * 授权完成后可以随时再调一次，不用重启 App。
      */
     public void ensureWorkspace() throws IOException {
@@ -710,16 +758,36 @@ public final class Bootstrap {
         if (!workspace.isDirectory() && !workspace.mkdirs() && !workspace.isDirectory()) {
             throw new IOException("无法创建 " + workspace);
         }
-        File sample = new File(home, "hello");
-        File copy = new File(workspace, "hello");
-        if (sample.isDirectory() && !new File(copy, "app/src/main/AndroidManifest.xml").isFile()) {
-            Fs.copyTree(sample, copy);
-        }
+        ensureSample();
+        migratePrivateProjects();
         try {
             Fs.forceLink(new File(home, "sdcard"), Storage.externalRoot());
             Fs.forceLink(new File(home, "workspace"), workspace);
         } catch (ErrnoException e) {
             throw new IOException("建软链失败：" + e.getMessage());
+        }
+    }
+
+    /**
+     * 把「还没授权存储时」建在应用私有 projects/ 里的工程搬到 /sdcard/TermIDE。
+     * 搬（复制后删源）而不是留副本；build/、.gradle/ 不跟着搬，到 sdcard 上重新编即可。
+     * 目标位置已有同名工程时不覆盖，私有的那份原样留着。
+     */
+    private void migratePrivateProjects() {
+        File privRoot = new File(files, "projects");
+        File[] kids = privRoot.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            if (!k.isDirectory() || k.getName().startsWith(".")) continue;
+            File dst = new File(workspace, k.getName());
+            if (dst.exists()) continue;
+            try {
+                Fs.copyProjectTree(k, dst);
+                Fs.deleteTree(k);
+            } catch (IOException e) {
+                Fs.deleteTree(dst);   // 半成品清掉，源目录原样保留
+                Log.w(TAG, "迁移私有工程失败：" + k, e);
+            }
         }
     }
 

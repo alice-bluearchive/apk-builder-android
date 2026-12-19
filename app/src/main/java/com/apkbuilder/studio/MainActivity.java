@@ -1382,6 +1382,14 @@ public final class MainActivity extends Activity {
             toast("没找到 Gradle 工程（缺 settings.gradle）");
             return;
         }
+        /*
+         * ~/hello 现在是指向 /sdcard/TermIDE/hello 的软链：不规范化的话
+         * getAbsolutePath() 还是私有目录前缀，下面「是否在 sdcard 上」的判断会漏掉。
+         */
+        try {
+            dir = dir.getCanonicalFile();
+        } catch (Exception ignored) {
+        }
         if (twState == TW_COLLAPSED) setTwState(TW_NORMAL);
 
         statusLeft.setText("构建 " + dir.getName() + " …");

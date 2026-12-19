@@ -41,9 +41,18 @@ public final class Fs {
         }
     }
 
-    /** 无条件递归删除：对不存在的路径 delete 只返回 false，对悬空软链 unlink 的是链接本身 */
+    /**
+     * 无条件递归删除：对不存在的路径 delete 只返回 false，对悬空软链 unlink 的是链接本身。
+     * 软链单独处理：对「指向目录的软链」listFiles() 会跟进去列出目标目录的内容，
+     * 递归下去就把别人（比如 /sdcard 上那份）的文件删了。所以碰到软链只 unlink 链接本身。
+     */
     public static void deleteTree(File f) {
         if (f == null) return;
+        if (isSymlink(f)) {
+            //noinspection ResultOfMethodCallIgnored
+            f.delete();
+            return;
+        }
         File[] kids = f.listFiles();
         if (kids != null) {
             for (File k : kids) deleteTree(k);
@@ -85,6 +94,44 @@ public final class Fs {
             File[] kids = from.listFiles();
             if (kids == null) return;
             for (File k : kids) copyTree(k, new File(to, k.getName()));
+            return;
+        }
+        File parent = to.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+            throw new IOException("无法创建目录 " + parent);
+        }
+        try (InputStream in = new java.io.FileInputStream(from);
+             OutputStream out = new FileOutputStream(to)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+    }
+
+    /**
+     * 复制工程目录，但跳过构建产物与缓存：顶层 build/、.gradle/、.kotlin/、.idea/，
+     * 以及模块下的 app/build、app/.cxx。
+     *
+     * 用途：把应用私有目录里的工程「搬」到 /sdcard/TermIDE 时用。build/ 里的东西
+     * 在新位置重新编一次就有，原样搬过去既慢又白占一份空间（几十上百 MB）。
+     * 只跳过浅层目录：src 下面用户自己的 java 包里叫 build 的目录不受影响。
+     */
+    public static void copyProjectTree(File from, File to) throws IOException {
+        copyProjectTree(from, to, 0);
+    }
+
+    private static final java.util.Set<String> PROJECT_SKIP = new java.util.HashSet<>(
+            java.util.Arrays.asList("build", ".gradle", ".kotlin", ".idea", ".cxx"));
+
+    private static void copyProjectTree(File from, File to, int depth) throws IOException {
+        if (from.isDirectory()) {
+            if (depth >= 1 && depth <= 2 && PROJECT_SKIP.contains(from.getName())) return;
+            if (!to.isDirectory() && !to.mkdirs() && !to.isDirectory()) {
+                throw new IOException("无法创建目录 " + to);
+            }
+            File[] kids = from.listFiles();
+            if (kids == null) return;
+            for (File k : kids) copyProjectTree(k, new File(to, k.getName()), depth + 1);
             return;
         }
         File parent = to.getParentFile();
