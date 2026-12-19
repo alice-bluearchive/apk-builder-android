@@ -73,7 +73,8 @@ SDK_PROPERTIES = (
 )
 
 # build-tools 里这三个是真内容，其余全是 0 字节占位
-BUILD_TOOLS_REAL = {"core-lambda-stubs.jar", "package.xml", "source.properties"}
+# lib/apksigner.jar 也是真的：构建后 APK 优化器改完条目要重新签名，用户态 JDK 跑这个纯 Java 的 CLI。
+BUILD_TOOLS_REAL = {"core-lambda-stubs.jar", "package.xml", "source.properties", "apksigner.jar"}
 
 JDK_STRIP = ("jmods/", "man/", "include/", "demo/", "sample/")
 
@@ -434,12 +435,18 @@ def build_sdk():
         else:
             raise SystemExit("platforms/%s 里缺 %s" % (SDK_PLATFORM, name))
 
+    bt_prefix = "build-tools/%s/" % SDK_BUILD_TOOLS
     for arc in read_helper("sdk-buildtools-list.txt"):
         base = os.path.basename(arc)
-        src = os.path.join(bt, base)
+        # 真实文件按它在 build-tools/ 下的相对路径找（如 lib/apksigner.jar），
+        # 老几个平铺在 build-tools 根下的文件顺手用 basename 兜底
+        rel = arc[len(bt_prefix):] if arc.startswith(bt_prefix) else base
+        src = os.path.join(bt, rel)
+        if not os.path.exists(src):
+            src = os.path.join(bt, base)
         if base in BUILD_TOOLS_REAL:
             if not os.path.exists(src):
-                raise SystemExit("build-tools 里缺 %s" % base)
+                raise SystemExit("build-tools 里缺 %s" % arc)
             with open(src, "rb") as f:
                 items.append((arc, f.read()))
         else:

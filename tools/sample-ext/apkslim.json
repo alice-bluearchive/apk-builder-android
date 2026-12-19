@@ -1,0 +1,8 @@
+{
+  "id": "apkslim",
+  "name": "APK Slim",
+  "version": "1.0",
+  "author": "TermIDE",
+  "description": "构建后自动给 APK 瘦身：清掉旧签名与 META-INF 冗余元数据（*.version / *.kotlin_module 等）、kotlin-tooling-metadata.json、DebugProbesKt.bin，并去掉本机用不到的多余 ABI 目录；宿主负责重新对齐和签名。",
+  "entryClass": "com.example.apkslim.SlimExtension"
+}

@@ -40,8 +40,8 @@ public final class Bootstrap {
 
     /** 用户态版本号：termux.zip 内容变了就加一，触发重新解压 */
     private static final String USR_VERSION = "1";
-    /** SDK 骨架版本号：2 = platforms 里补上了 core-for-system-modules.jar（source 9+ 编译必需） */
-    private static final String SDK_VERSION = "2";
+    /** SDK 骨架版本号：2 = 补 core-for-system-modules.jar；3 = build-tools 里带上 lib/apksigner.jar（构建后优化重签名用） */
+    private static final String SDK_VERSION = "3";
 
     /** Gradle 发行版目录名，跟 zip 里的顶层一致 */
     private static final String GRADLE_DIR = "gradle-8.11.1";
@@ -179,6 +179,11 @@ public final class Bootstrap {
     /** Gradle 的 bin/gradle 所在（$GRADLE_HOME） */
     public File getGradleHome() {
         return activeGradle;
+    }
+
+    /** 离线 Maven 仓库根（files/m2）；构建后优化流水线从这里找 apksig jar 做重签名 */
+    public File getM2() {
+        return m2;
     }
 
     /** 给 AGP 用的 aapt2：build-tools 里的软链，指向 nativeLibraryDir 的真二进制 */

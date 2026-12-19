@@ -12,6 +12,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -28,6 +30,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.apkbuilder.studio.build.ApkPipeline;
 import com.apkbuilder.studio.ext.ExtensionManager;
 import com.apkbuilder.studio.git.GitChange;
 import com.apkbuilder.studio.git.GitPanel;
@@ -48,9 +51,12 @@ import com.apkbuilder.studio.ui.TabBar;
 import com.apkbuilder.studio.ui.Theme;
 import com.apkbuilder.studio.ui.ToolIcon;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * IDE 外壳，布局照 Android Studio 的新 UI 搭：
@@ -123,6 +129,11 @@ public final class MainActivity extends Activity {
     /* 扩展 */
     private ExtensionManager ext;
     private TextView statusBranch;
+
+    /* 构建完成监视（构建命令末尾写 ~/.termide_last_build）+ 上次 APK 优化报告 */
+    private final Handler buildWatch = new Handler(Looper.getMainLooper());
+    private Runnable buildWatchTask;
+    private String lastOptReport;
 
     /* 抽屉 */
     private FrameLayout shell;
@@ -1468,9 +1479,176 @@ public final class MainActivity extends Activity {
                     ".gradle/projects/" + dir.getName());
             cmd += " --project-cache-dir " + shellQuote(cache.getAbsolutePath());
         }
+        /*
+         * 末尾把 gradle 的退出码写进 ~/.termide_last_build：交互式终端拿不到子进程退出通知，
+         * 宿主轮询这个文件就知道构建什么时候真正结束，然后跑扩展注册的 APK 优化器。
+         */
+        File marker = new File(bootstrap != null ? bootstrap.getHome() : getFilesDir(), BUILD_MARKER);
+        //noinspection ResultOfMethodCallIgnored
+        marker.delete();
+        cmd += "; echo $? > \"$HOME/" + BUILD_MARKER + "\"";
         session.write(cmd + "\n");
         showIme();
         fireExtEvent("build.start", dir.getAbsolutePath());
+        startBuildWatch(dir, marker);
+    }
+
+    private static final String BUILD_MARKER = ".termide_last_build";
+
+    /** 轮询构建结束标记（400ms 一次，最多 30 分钟）；出现后触发 onBuildFinished */
+    private void startBuildWatch(final File dir, final File marker) {
+        stopBuildWatch();
+        final long startedAt = System.currentTimeMillis();
+        final long limit = startedAt + 30 * 60 * 1000L;
+        buildWatchTask = new Runnable() {
+            int emptyReads;
+
+            @Override
+            public void run() {
+                if (!buildWatchTask.equals(this)) return;
+                if (marker.isFile()) {
+                    String s = readSmall(marker).trim();
+                    if (!s.isEmpty()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        marker.delete();
+                        buildWatchTask = null;
+                        int code;
+                        try {
+                            code = Integer.parseInt(s);
+                        } catch (Exception e) {
+                            code = -1;
+                        }
+                        onBuildFinished(dir, code, startedAt);
+                        return;
+                    }
+                    if (++emptyReads > 10) {
+                        buildWatchTask = null;
+                        return;
+                    }
+                }
+                if (System.currentTimeMillis() > limit) {
+                    buildWatchTask = null;
+                    return;
+                }
+                buildWatch.postDelayed(this, 400);
+            }
+        };
+        buildWatch.postDelayed(buildWatchTask, 400);
+    }
+
+    private void stopBuildWatch() {
+        if (buildWatchTask != null) buildWatch.removeCallbacks(buildWatchTask);
+        buildWatchTask = null;
+    }
+
+    /** 构建结束：通知扩展，然后如果有 APK 优化器就对新产出的 APK 跑一遍流水线 */
+    private void onBuildFinished(final File dir, final int code, final long startedAt) {
+        fireExtEvent("build.finish", String.valueOf(code));
+        if (code != 0) {
+            if (statusLeft.getText().toString().startsWith("构建")) statusLeft.setText("就绪");
+            return;
+        }
+        if (ext == null || !ext.hasApkOptimizers() || bootstrap == null) return;
+        final List<File> all = new ArrayList<>();
+        collectApks(new File(dir, "app/build/outputs/apk"), all, 0);
+        final List<File> fresh = new ArrayList<>();
+        for (File a : all) {
+            /* 只处理这次构建新写出的 APK（文件系统时间戳粒度按秒，留 3 秒余量） */
+            if (a.lastModified() >= startedAt - 3000L) fresh.add(a);
+        }
+        if (fresh.isEmpty()) return;
+        final Bootstrap bs = bootstrap;
+        statusLeft.setText("APK 优化中（" + fresh.size() + " 个）…");
+        new Thread(() -> {
+            final List<ApkPipeline.Result> results = new ArrayList<>();
+            for (File apk : fresh) {
+                results.add(ApkPipeline.process(getApplicationContext(), bs, ext, apk, dir));
+            }
+            runOnUiThread(() -> showOptReport(results));
+        }, "apk-optimize").start();
+    }
+
+    private void showOptReport(List<ApkPipeline.Result> results) {
+        StringBuilder sb = new StringBuilder();
+        long before = 0, after = 0;
+        boolean anyChanged = false, anyErr = false;
+        long millis = 0;
+        for (ApkPipeline.Result r : results) {
+            before += r.bytesBefore;
+            after += r.bytesAfter;
+            millis += r.millis;
+            if (r.changed) anyChanged = true;
+            if (!r.ok) anyErr = true;
+            sb.append(r.apkName).append('\n');
+            if (r.changed) {
+                long saved = r.bytesBefore - r.bytesAfter;
+                sb.append("  大小  ").append(fmtSize(r.bytesBefore)).append(" → ").append(fmtSize(r.bytesAfter))
+                        .append("（").append(saved >= 0 ? "省 " : "多 ").append(fmtSize(Math.abs(saved)));
+                if (saved != 0 && r.bytesBefore > 0) {
+                    sb.append(String.format(Locale.US, " · %+.1f%%", saved * 100.0 / r.bytesBefore));
+                }
+                sb.append("）\n");
+            } else if (r.ok) {
+                sb.append("  大小  ").append(fmtSize(r.bytesBefore)).append("（未变）\n");
+            }
+            for (String l : r.lines) sb.append("  ").append(l).append('\n');
+            if (r.error != null) sb.append("  \u2717 ").append(r.error).append('\n');
+            sb.append('\n');
+        }
+        if (!results.isEmpty()) sb.append("耗时 ").append(millis).append(" ms");
+        final String report = sb.toString().trim();
+        lastOptReport = report;
+        statusLeft.setText("就绪");
+        if (!anyChanged && !anyErr) {
+            toast("APK 优化器已执行，APK 未改动");
+            return;
+        }
+        if (anyErr) {
+            toast("APK 优化有失败项，看报告");
+        } else {
+            long saved = before - after;
+            toast(saved > 0 ? "APK 优化完成，省了 " + fmtSize(saved)
+                    : "APK 优化完成（" + (saved == 0 ? "大小不变" : "增大 " + fmtSize(-saved)) + "）");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("APK 优化报告")
+                .setMessage(report)
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    private void showLastOptReport() {
+        if (lastOptReport == null || lastOptReport.isEmpty()) {
+            toast("还没有优化记录：先装上带 APK 优化器的扩展，再点 ▶ 构建");
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("上次 APK 优化报告")
+                .setMessage(lastOptReport)
+                .setPositiveButton("知道了", null)
+                .show();
+    }
+
+    private static String fmtSize(long bytes) {
+        long b = Math.abs(bytes);
+        if (b < 1024) return bytes + " B";
+        if (b < 1024 * 1024) return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.US, "%.2f MB", bytes / 1048576.0);
+    }
+
+    private static String readSmall(File f) {
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[256];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bo.write(buf, 0, n);
+                if (bo.size() > 4096) break;
+            }
+            return new String(bo.toByteArray(), "UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /** 当前打开的工程；没有就从当前文件往上找，再退回内置示例 */
@@ -1744,6 +1922,7 @@ public final class MainActivity extends Activity {
         });
         addMenu(labels, actions, "保存", this::saveCurrent);
         addMenu(labels, actions, "全部保存", this::saveAll);
+        addMenu(labels, actions, "上次 APK 优化报告", this::showLastOptReport);
         addMenu(labels, actions, "Git 面板", () -> selectToolTab(TOOL_GIT));
         addMenu(labels, actions, "扩展管理", this::openExtensions);
         addMenu(labels, actions, "清屏终端", () -> sessionWrite("\u001b[H\u001b[2J"));
@@ -2095,6 +2274,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        stopBuildWatch();
         if (isFinishing() && session != null) {
             session.hangup();
             session.close();

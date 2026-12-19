@@ -8,8 +8,9 @@
 
 **当前版本 v1.15**：启动进项目列表（Android Studio Welcome 风格），首次启动在进度页后台解压工具链；
 新建项目向导支持 4 种项目类型、Java / Kotlin 语言与 16 色主题色并实时预览；可一键安装构建出的 APK；
-支持自定义 JDK / Gradle 版本与下载源；左侧「>_」命令面板；Android Studio 风格界面（New UI 配色）、
-设备存储工作区、Git 工具窗口、可停用/卸载的插件（扩展）系统；离线 Gradle 构建链路在真机上跑通
+支持自定义 JDK / Gradle 版本与下载源；左侧「>_」命令面板；扩展（插件）系统：辅助命令 + **构建后 APK
+优化器**（改完条目自动 zipalign + 重新签名）；Android Studio 风格界面（New UI 配色）、
+设备存储工作区、Git 工具窗口；离线 Gradle 构建链路在真机上跑通
 （AGP 8.7.2 / Gradle 8.11.1 / JDK 17 / SDK 35）。
 
 ## 下载
@@ -413,9 +414,10 @@ classes.dex    d8 --min-api 24 转出来的扩展自己的类
 扩展工程里要放一份 `com.apkbuilder.studio.ext.IExtension` / `ExtensionHost` 的同包名拷贝，
 只参与编译、不打进扩展的 dex —— 运行时由主 App 提供，和 shared library 一个思路。
 
-- 内置示例：`assets/extensions/hello.zip`（Hello Snippet，入门）与 `assets/extensions/assist.zip`
+- 内置示例：`assets/extensions/hello.zip`（Hello Snippet，入门）、`assets/extensions/assist.zip`
   （Assist Kit：格式化 JSON / 切换行注释 / 选区大小写 / 快速打开工程文件 / 生成 README /
-  源码统计 / 在终端跑 gradle clean）。扩展管理页空态一键安装。
+  源码统计 / 在终端跑 gradle clean）与 `assets/extensions/apkslim.zip`（APK Slim：构建后自动瘦身，
+  清冗余条目 + 去掉本机用不到的 ABI）。扩展管理页空态一键安装。
 - 扩展管理页：点一行看详情（状态、命令列表、入口类）→ 可「停用 / 启用」（停用后不加载、命令消失，
   状态持久化）或「卸载」；`⋯` 菜单里还有「重新加载扩展」「从 /sdcard/TermIDE/store 批量安装」
   「加载错误（N）」「扩展开发说明」。
@@ -429,17 +431,44 @@ classes.dex    d8 --min-api 24 转出来的扩展自己的类
 | 交互 | `toast` · `showMessage(title,msg)` · `showMessage(title,msg,buttons,OnPick)` · `showInput` · `showQuickPick(title,items,OnPick)` | Quick Pick 就是 VS Code 的列表选择框；`OnPick` 回调下标，取消为 -1 |
 | 终端 | `runInTerminal(cmd)` | 往当前终端会话发一行命令（自动补换行），面板折叠时自动展开 |
 | 配置 | `getConfig(key,def)` · `setConfig(key,val)` | 按扩展 id 隔离的 SharedPreferences（`ext_cfg_<id>`） |
-| 事件 | `onEvent("file.open"\|"file.save"\|"project.open"\|"build.start", (event,data)->…)` | 回调在 UI 线程执行；data 是文件 / 工程绝对路径 |
+| 事件 | `onEvent("file.open"\|"file.save"\|"project.open"\|"build.start"\|"build.finish", (event,data)->…)` | 回调在 UI 线程执行；data 是文件 / 工程绝对路径，`build.finish` 的 data 是 gradle 退出码 |
+| APK 优化器 | `registerApkOptimizer(name, ApkOptimizer)` · `ApkContext`：`entryNames()` · `entrySize(n)` · `readEntry(n)` · `removeEntry(n)` · `putEntry(n, bytes[, compress])` · `renameEntry(from,to)` · `log(msg)` · `getProjectRoot()` · `getApkName()` | 每次 ▶ 构建成功产出 APK 后按注册顺序执行；条目级改写，宿主负责打包、zipalign、用 debug key 重新签名；`AndroidManifest.xml` / `resources.arsc` / `classes*.dex` 删不掉也改不了名 |
 | 其它 | `registerMenuItem(title,runnable)` · `log` · `getAppContext()` · `getExtensionDir()` | 注册的命令排在 ⋯ 菜单末尾，同时进入命令面板 |
 
 约定：带「当前编辑器 / 当前工程」语义的调用在 UI 线程（命令回调、`OnPick` / `OnInput` / 事件回调里）
 立刻生效，所以 `setEditorText(...)` 后紧跟 `saveCurrentFile()` 是同一个文本；在后台线程调用会自动
 post 到 UI 线程（`saveCurrentFile()` 会等最多 3 秒拿返回值）。
 
+### 构建后 APK 优化器（v1.16）
+
+扩展可以注册 APK 优化器，对「构建出来的 APK 本身」做处理 —— 和 VS Code 扩展挂构建钩子一个思路：
+
+```
+▶ 构建 → gradle assembleDebug（成功退出）→ 扩展优化器按顺序改条目 → 写新 zip
+       → zipalign -f -p 4 → apksigner sign（debug key）→ 原子替换原 APK → 弹出「APK 优化报告」
+```
+
+- **怎么感知构建结束**：build 命令末尾追加 `; echo $? > "$HOME/.termide_last_build"`，
+  宿主每 400ms 轮询这个文件，读到退出码且为 0 时找本次新写的 `app/build/outputs/apk/**/*.apk` 来优化。
+- **改完为什么还能装**：APK 是带签名的 zip，改任何条目原签名都失效。宿主自动 `zipalign`（4 字节对齐，
+  `-p` 页对齐 .so）后，用设备上 build-tools 自带的 `lib/apksigner.jar`（纯 Java CLI）在用户态 JDK 上
+  执行 `ApkSignerTool sign --ks ~/.android/debug.keystore`（AGP 生成的那把 debug 证书，密码 `android`）
+  重新签出 v2+v3 签名；和原 debug 包同签名，可直接覆盖安装。
+- **优化器安全**：`ApkEdit` 保持原条目顺序与压缩方式（`resources.arsc` / `.so` 的 STORED 不破坏，CRC 重算），
+  单个优化器抛异常会回滚它自己的改动并记入失败项；`AndroidManifest.xml` / `resources.arsc` / `classes*.dex`
+  受保护；流水线任何一步失败都保留原 APK 不动。
+- **报告**：有改动或失败时弹「APK 优化报告」（每个优化器的说明 + `ctx.log` 明细 + 前后大小 / 百分比 / 耗时）；
+  没改动只 toast。`⋯` 菜单里「上次 APK 优化报告」可以回看。
+- **APK Slim 示例**：注册了两个优化器 —— `清冗余条目`（META-INF 根下的旧签名 / `.version` / `.kotlin_module`、
+  `kotlin-tooling-metadata.json`、`DebugProbesKt.bin`）和 `去掉本机用不到的 ABI`（按本机
+  `Build.SUPPORTED_ABIS` 删掉 `lib/<其他abi>/`，自用省体积；要分享给别的机型就停用这个扩展）。
+- **注意**：需要 `sdk.zip` 里带 `lib/apksigner.jar`（`SDK_VERSION=3`，升级后会重解一次 25.8 MB 的 SDK 骨架），
+  首次优化会起一次用户态 JVM，多花两三秒。
+
 ### 编译示例扩展
 
 ```sh
-ANDROID_SDK_ROOT=/path/to/sdk bash tools/sample-ext/build.sh assist   # 或 hello
+ANDROID_SDK_ROOT=/path/to/sdk bash tools/sample-ext/build.sh apkslim   # 或 assist / hello
 ```
 
 `build.sh` 用 `sample-ext/src` 里的接口拷贝 javac 编译 → SDK 里最新的 `build-tools/*/lib/d8.jar`

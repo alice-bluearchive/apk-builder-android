@@ -117,9 +117,20 @@ public final class ExtensionsActivity extends Activity {
         assist.setOnClickListener(v -> installBundled("extensions/assist.zip", "Assist Kit"));
         emptyBox.addView(assist);
 
+        TextView slim = new TextView(this);
+        slim.setText("安装 APK 优化扩展（APK Slim）");
+        slim.setTextSize(11.5f);
+        slim.setTextColor(Theme.ACCENT);
+        slim.setGravity(Gravity.CENTER);
+        slim.setPadding(dp(16), dp(0), dp(16), dp(12));
+        slim.setOnClickListener(v -> installBundled("extensions/apkslim.zip", "APK Slim"));
+        emptyBox.addView(slim);
+
         TextView note = new TextView(this);
         note.setText("Assist Kit：格式化 JSON / 切换行注释 / 选区大小写 / 快速打开文件 /\n"
-                + "生成 README / 源码统计 / 在终端跑 gradle clean");
+                + "生成 README / 源码统计 / 在终端跑 gradle clean\n"
+                + "APK Slim：每次 ▶ 构建后自动清掉 APK 里的冗余条目与本机用不到的 ABI，\n"
+                + "宿主重新对齐 + 签名并弹出优化报告");
         note.setTextSize(10f);
         note.setTextColor(Theme.TEXT_FAINT);
         note.setGravity(Gravity.CENTER);
@@ -266,9 +277,13 @@ public final class ExtensionsActivity extends Activity {
                 + "  host.registerMenuItem(title, runnable)\n\n"
                 + "宿主 API 覆盖：编辑器选区与替换、工程内文件读写、\n"
                 + "终端命令、Quick Pick / 输入框 / 带按钮消息、扩展配置、\n"
-                + "事件（file.open / file.save / project.open / build.start）。\n\n"
+                + "事件（file.open / file.save / project.open / build.start / build.finish）。\n\n"
+                + "APK 优化器：host.registerApkOptimizer(name, ctx -> …) 注册后，\n"
+                + "每次 ▶ 构建成功都会用 ctx 删 / 改 / 加 APK 里的条目，\n"
+                + "宿主统一 zipalign + 重新签名（debug key），并弹出优化报告。\n\n"
                 + "示例源码与打包脚本：仓库 tools/sample-ext/{src,build.sh}\n"
-                + "（hello = 入门，assist = 格式化 JSON / 注释 / 快速打开 等）";
+                + "（hello = 入门，assist = 格式化 JSON / 注释 / 快速打开，\n"
+                + "  apkslim = 构建后 APK 瘦身）";
         new AlertDialog.Builder(this)
                 .setTitle("扩展开发说明")
                 .setMessage(msg)

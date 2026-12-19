@@ -8,7 +8,25 @@
 - 想用 `/sdcard` 当工作区，需要授予「所有文件访问权限」；只玩私有目录可以不授
 - debug 签名，可以直接覆盖升级；**和旧包 `com.termide` 不互通**（包名已改）
 
-## 这一版更新（v1.15）
+## 这一版更新（v1.16）
+
+- **扩展新能力：构建后 APK 优化器** —— 用扩展的形式对**构建出来的 APK 本身**做优化（类似 VS Code 扩展挂构建钩子）：
+  - 扩展里 `host.registerApkOptimizer("名字", ctx -> { ... })` 注册优化器；点 ▶ 构建成功后按注册顺序自动执行。
+  - `ApkContext` 提供条目级操作：`entryNames()` / `entrySize()` / `readEntry()` / `removeEntry()` /
+    `putEntry(name, bytes[, compress])` / `renameEntry()` / `log()`；`AndroidManifest.xml`、`resources.arsc`、
+    `classes*.dex` 受保护删不掉；单个优化器出错只回滚它自己的改动。
+  - 宿主统一收尾：重写 zip（保持条目顺序与压缩方式）→ `zipalign -f -p 4` → 用 `apksigner`（build-tools 里的
+    `lib/apksigner.jar`，跑在用户态 JDK 上）以 AGP 的 debug 证书重新签出 v2+v3 签名 → 原子替换原 APK。
+    改完签名仍和原 debug 包一致，可直接覆盖安装。
+  - 有改动或失败会弹「APK 优化报告」（优化说明 + 明细 + 前后大小 / 比例 / 耗时）；`⋯` 菜单新增「上次 APK 优化报告」。
+  - 新增事件 `build.finish`（data = gradle 退出码）。
+  - 新内置示例扩展 **APK Slim**（`apkslim.zip`）：清冗余条目（META-INF 旧签名 / `.version` / `.kotlin_module`、
+    `kotlin-tooling-metadata.json`、`DebugProbesKt.bin`）+ 去掉本机 `SUPPORTED_ABIS` 用不到的 `lib/<abi>/`；
+    扩展管理页空态一键安装。
+  - `sdk.zip` 补带 `build-tools/34.0.0/lib/apksigner.jar`（`SDK_VERSION=3`，升级后首次启动会重解一次 SDK 骨架）。
+- 其余内容与 v1.15 相同。
+
+## v1.15 更新
 
 - **命令面板（VS Code 风格）**：左侧工具条新增 `>_` 图标（⋯ 菜单也有「命令面板…」），
   顶部输入框实时筛选所有命令——内置命令（构建、安装 APK、保存、Git 面板、扩展管理、工具链设置…）

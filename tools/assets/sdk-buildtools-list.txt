@@ -10,6 +10,7 @@ build-tools/34.0.0/core-lambda-stubs.jar
 build-tools/34.0.0/d8.bat
 build-tools/34.0.0/dexdump.exe
 build-tools/34.0.0/i686-linux-android-ld.exe
+build-tools/34.0.0/lib/apksigner.jar
 build-tools/34.0.0/libLLVM_android.dll
 build-tools/34.0.0/libbcc.dll
 build-tools/34.0.0/libbcinfo.dll

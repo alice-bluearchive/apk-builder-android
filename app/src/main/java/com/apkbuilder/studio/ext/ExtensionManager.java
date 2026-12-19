@@ -111,12 +111,35 @@ public final class ExtensionManager {
         }
     }
 
+    /** 扩展注册的一个 APK 优化器（构建后流水线用） */
+    public static final class ApkOptEntry {
+        public final String extId;
+        public final String extName;
+        public final String name;
+        public final ExtensionHost.ApkOptimizer optimizer;
+
+        ApkOptEntry(String extId, String extName, String name, ExtensionHost.ApkOptimizer optimizer) {
+            this.extId = extId;
+            this.extName = extName;
+            this.name = name;
+            this.optimizer = optimizer;
+        }
+    }
+
+    /** optimizeApk 的结果：changed 时 outApk 已写好；lines / errors 直接进优化报告 */
+    public static final class OptResult {
+        public boolean changed;
+        public final List<String> lines = new ArrayList<>();
+        public final List<String> errors = new ArrayList<>();
+    }
+
     private final Context ctx;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<ExtensionInfo> installed = new ArrayList<>();
     private final List<IExtension> loaded = new ArrayList<>();
     private final List<MenuItem> menuItems = new ArrayList<>();
     private final List<EventSub> eventSubs = new ArrayList<>();
+    private final List<ApkOptEntry> apkOpts = new ArrayList<>();
     private final List<String> errors = new ArrayList<>();
 
     private WeakReference<Activity> activity = new WeakReference<>(null);
@@ -205,6 +228,56 @@ public final class ExtensionManager {
         }
     }
 
+    /* ============================ 构建后 APK 优化器 ============================ */
+
+    /** 已注册的 APK 优化器（顺序 = 扩展加载顺序 + 注册顺序） */
+    public List<ApkOptEntry> apkOptimizers() {
+        ensureInit();
+        synchronized (this) {
+            return new ArrayList<>(apkOpts);
+        }
+    }
+
+    public boolean hasApkOptimizers() {
+        ensureInit();
+        synchronized (this) {
+            return !apkOpts.isEmpty();
+        }
+    }
+
+    /**
+     * 对 apk 依次跑一遍所有已注册的优化器；有改动就把改写后的 APK 写到 outApk。
+     * 某个优化器抛异常会回滚它自己的改动、记进 errors，其它优化器照常执行。
+     */
+    public OptResult optimizeApk(File apk, File projectRoot, File outApk) throws IOException {
+        final OptResult res = new OptResult();
+        final List<ApkOptEntry> opts = apkOptimizers();
+        if (opts.isEmpty()) return res;
+        try (ApkEdit edit = new ApkEdit(apk, projectRoot)) {
+            for (ApkOptEntry o : opts) {
+                ApkEdit.Snapshot snap = edit.snapshot();
+                try {
+                    String note = o.optimizer.optimize(edit);
+                    if (note != null && !note.trim().isEmpty()) {
+                        res.lines.add("[" + o.extName + " · " + o.name + "] " + note.trim());
+                    }
+                    for (String l : edit.drainLogs()) res.lines.add("    · " + l);
+                } catch (Throwable t) {
+                    edit.restore(snap);
+                    edit.drainLogs();
+                    res.errors.add("[" + o.extName + " · " + o.name + "] "
+                            + (t.getMessage() == null ? t.toString() : t.getMessage()));
+                    Log.w(TAG, "apk optimizer " + o.extId + "/" + o.name + " failed", t);
+                }
+            }
+            if (edit.isModified()) {
+                edit.writeTo(outApk);
+                res.changed = true;
+            }
+        }
+        return res;
+    }
+
     /* ============================ 加载 ============================ */
 
     private void reloadInternal() {
@@ -217,6 +290,7 @@ public final class ExtensionManager {
         loaded.clear();
         menuItems.clear();
         eventSubs.clear();
+        apkOpts.clear();
         installed.clear();
         errors.clear();
 
@@ -675,6 +749,13 @@ public final class ExtensionManager {
         public void onEvent(String event, EventListener listener) {
             if (event == null || listener == null) return;
             eventSubs.add(new EventSub(info.id, event, listener));
+        }
+
+        @Override
+        public void registerApkOptimizer(String name, ApkOptimizer optimizer) {
+            if (optimizer == null) return;
+            String n = (name == null || name.trim().isEmpty()) ? "未命名优化器" : name.trim();
+            apkOpts.add(new ApkOptEntry(info.id, info.name, n, optimizer));
         }
     }
 

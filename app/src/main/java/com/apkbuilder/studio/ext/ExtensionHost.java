@@ -13,7 +13,9 @@ import java.io.File;
  *   - 交互：toast、消息框（可带按钮）、输入框、快速选择（Quick Pick）；
  *   - 终端：往当前会话发一条命令；
  *   - 配置：按扩展 id 隔离的 key-value；
- *   - 事件：file.open / file.save / project.open / build.start。
+ *   - 事件：file.open / file.save / project.open / build.start / build.finish；
+ *   - 构建后 APK 优化：registerApkOptimizer 注册处理器，构建出的 APK 会被按顺序改写、
+ *     zipalign 并重新签名（见 ApkContext）。
  *
  * 约定：带「当前编辑器 / 当前工程」语义的方法，在 UI 线程调用会立刻生效（返回值可信）；
  * 在后台线程调用时会 post 到 UI 线程执行。
@@ -107,9 +109,64 @@ public interface ExtensionHost {
      *   file.save     data = 文件绝对路径
      *   project.open  data = 工程根绝对路径
      *   build.start   data = 工程根绝对路径
+     *   build.finish  data = gradle 退出码（"0" 成功）
      * </pre>
      */
     void onEvent(String event, EventListener listener);
+
+    /* ==================== v2.1：构建后 APK 优化器 ==================== */
+
+    /**
+     * 注册一个 APK 优化器：点 ▶ 构建成功产出 APK 后，按注册顺序自动对 APK 执行。
+     * 优化器通过 {@link ApkContext} 增删改 APK 里的条目即可；打包、zipalign、
+     * 用 debug key 重新签名（因为改完条目原签名就失效了）都由宿主统一完成。
+     * 一个优化器抛异常只记失败，不影响其它优化器和原 APK。
+     */
+    void registerApkOptimizer(String name, ApkOptimizer optimizer);
+
+    interface ApkOptimizer {
+        /**
+         * 对当前 APK 做优化。返回一句优化说明（出现在「APK 优化完成」报告里），
+         * 没改动就返回 null；失败抛异常。
+         */
+        String optimize(ApkContext ctx) throws Exception;
+    }
+
+    /** 优化器能看到的 APK 和能做的修改（条目级，不直接碰签名）。 */
+    interface ApkContext {
+        /** 正在优化的工程根目录 */
+        File getProjectRoot();
+
+        /** 当前 APK 文件名（不含路径，如 app-debug.apk） */
+        String getApkName();
+
+        /** APK 内所有条目名（已排序，反映当前状态；目录条目以 "/" 结尾） */
+        String[] entryNames();
+
+        /** 条目的未压缩大小；不存在返回 -1 */
+        long entrySize(String name);
+
+        /** 读条目内容（上限 16 MB）；不存在返回 null */
+        byte[] readEntry(String name);
+
+        /**
+         * 删除条目，返回是否真的删了。
+         * 受保护条目删不掉（返回 false）：AndroidManifest.xml、resources.arsc、classes*.dex。
+         */
+        boolean removeEntry(String name);
+
+        /** 写入或替换一个条目；原有条目沿用它的压缩方式，新条目默认 deflate 压缩 */
+        boolean putEntry(String name, byte[] data);
+
+        /** 写入或替换一个条目；compress=false 表示 STORED（不压缩，适合 .so / resources.arsc） */
+        boolean putEntry(String name, byte[] data, boolean compress);
+
+        /** 改名：把 from 的内容写到 to、删掉 from；受保护条目不能改名 */
+        boolean renameEntry(String from, String to);
+
+        /** 写一行日志，会出现在优化报告里 */
+        void log(String msg);
+    }
 
     interface OnInput {
         void onInput(String text);
