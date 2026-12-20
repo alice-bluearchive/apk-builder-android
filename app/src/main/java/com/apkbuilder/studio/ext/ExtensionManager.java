@@ -256,10 +256,12 @@ public final class ExtensionManager {
         try (ApkEdit edit = new ApkEdit(apk, projectRoot)) {
             for (ApkOptEntry o : opts) {
                 ApkEdit.Snapshot snap = edit.snapshot();
+                long t0 = System.currentTimeMillis();
                 try {
                     String note = o.optimizer.optimize(edit);
+                    long ms = System.currentTimeMillis() - t0;
                     if (note != null && !note.trim().isEmpty()) {
-                        res.lines.add("[" + o.extName + " · " + o.name + "] " + note.trim());
+                        res.lines.add("[" + o.extName + " · " + o.name + "] " + note.trim() + "（" + ms + " ms）");
                     }
                     for (String l : edit.drainLogs()) res.lines.add("    · " + l);
                 } catch (Throwable t) {

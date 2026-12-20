@@ -1557,15 +1557,15 @@ public final class MainActivity extends Activity {
             if (a.lastModified() >= startedAt - 3000L) fresh.add(a);
         }
         if (fresh.isEmpty()) return;
-        final Bootstrap bs = bootstrap;
-        statusLeft.setText("APK 优化中（" + fresh.size() + " 个）…");
-        new Thread(() -> {
-            final List<ApkPipeline.Result> results = new ArrayList<>();
-            for (File apk : fresh) {
-                results.add(ApkPipeline.process(getApplicationContext(), bs, ext, apk, dir));
+        for (File apk : fresh) {
+            /* 这一轮构建产出的 APK 是新的原件，上一轮的 .orig 备份已过时，删掉让流水线重新备份 */
+            File old = new File(apk.getParentFile(), apk.getName() + ".orig");
+            if (old.isFile()) {
+                //noinspection ResultOfMethodCallIgnored
+                old.delete();
             }
-            runOnUiThread(() -> showOptReport(results));
-        }, "apk-optimize").start();
+        }
+        runApkPipeline(fresh, dir);
     }
 
     private void showOptReport(List<ApkPipeline.Result> results) {
@@ -1598,6 +1598,7 @@ public final class MainActivity extends Activity {
         if (!results.isEmpty()) sb.append("耗时 ").append(millis).append(" ms");
         final String report = sb.toString().trim();
         lastOptReport = report;
+        saveLastOptReport(report);
         statusLeft.setText("就绪");
         if (!anyChanged && !anyErr) {
             toast("APK 优化器已执行，APK 未改动");
@@ -1619,6 +1620,9 @@ public final class MainActivity extends Activity {
 
     private void showLastOptReport() {
         if (lastOptReport == null || lastOptReport.isEmpty()) {
+            lastOptReport = loadLastOptReport();
+        }
+        if (lastOptReport == null || lastOptReport.isEmpty()) {
             toast("还没有优化记录：先装上带 APK 优化器的扩展，再点 ▶ 构建");
             return;
         }
@@ -1627,6 +1631,127 @@ public final class MainActivity extends Activity {
                 .setMessage(lastOptReport)
                 .setPositiveButton("知道了", null)
                 .show();
+    }
+
+    /** 上次优化报告落盘，重启 App 后「上次 APK 优化报告」还能看 */
+    private static final String LAST_OPT_FILE = "last_opt_report.txt";
+
+    private void saveLastOptReport(String report) {
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(new File(getFilesDir(), LAST_OPT_FILE))) {
+            out.write(report.getBytes("UTF-8"));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String loadLastOptReport() {
+        return readText(new File(getFilesDir(), LAST_OPT_FILE), 64 * 1024);
+    }
+
+    private static String readText(File f, int max) {
+        if (f == null || !f.isFile()) return "";
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bo.write(buf, 0, n);
+                if (bo.size() > max) break;
+            }
+            return new String(bo.toByteArray(), "UTF-8");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    // ============================================================ 手动优化 / 恢复
+
+    /**
+     * 手动对当前工程已经构建好的 APK 再跑一遍优化流水线（不用重新构建）。
+     * 装好 APK Slim 扩展、或想重跑的时候用。
+     */
+    private void optimizeBuiltApkNow() {
+        final File dir = projectRoot();
+        if (dir == null) {
+            toast("先打开一个工程");
+            return;
+        }
+        if (ext == null || !ext.hasApkOptimizers()) {
+            toast("还没有 APK 优化器：扩展管理里装「APK Slim」");
+            return;
+        }
+        if (bootstrap == null) {
+            toast("工具链还没就绪");
+            return;
+        }
+        final List<File> apks = new ArrayList<>();
+        collectApks(new File(dir, "app/build/outputs/apk"), apks, 0);
+        if (apks.isEmpty()) {
+            toast("还没有 APK，先点 ▶ 构建一次");
+            return;
+        }
+        runApkPipeline(apks, dir);
+    }
+
+    /** 后台线程跑优化流水线 → UI 线程弹报告（构建后自动优化 / 手动优化共用） */
+    private void runApkPipeline(final List<File> apks, final File dir) {
+        final Bootstrap bs = bootstrap;
+        if (bs == null || ext == null || apks.isEmpty()) return;
+        statusLeft.setText("APK 优化中（" + apks.size() + " 个）…");
+        new Thread(() -> {
+            final List<ApkPipeline.Result> results = new ArrayList<>();
+            for (File apk : apks) {
+                results.add(ApkPipeline.process(getApplicationContext(), bs, ext, apk, dir));
+            }
+            runOnUiThread(() -> showOptReport(results));
+        }, "apk-optimize").start();
+    }
+
+    private void collectSuffix(File dir, String suffix, List<File> out, int depth) {
+        if (dir == null || depth > 6) return;
+        File[] kids = dir.listFiles();
+        if (kids == null) return;
+        for (File k : kids) {
+            if (k.isDirectory()) collectSuffix(k, suffix, out, depth + 1);
+            else if (k.getName().endsWith(suffix)) out.add(k);
+        }
+    }
+
+    /** 优化前备份（*.apk.orig）一键还原，优化坏了不用重新构建 */
+    private void restoreOptBackup() {
+        File dir = projectRoot();
+        if (dir == null) {
+            toast("先打开一个工程");
+            return;
+        }
+        final List<File> backups = new ArrayList<>();
+        collectSuffix(new File(dir, "app/build/outputs/apk"), ".apk.orig", backups, 0);
+        if (backups.isEmpty()) {
+            toast("没有优化前的备份（*.apk.orig）");
+            return;
+        }
+        java.util.Collections.sort(backups, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        int n = 0;
+        for (File b : backups) {
+            String name = b.getName();
+            File target = new File(b.getParentFile(), name.substring(0, name.length() - ".orig".length()));
+            try {
+                java.io.FileOutputStream out = new java.io.FileOutputStream(target);
+                try (FileInputStream in = new FileInputStream(b)) {
+                    byte[] buf = new byte[64 * 1024];
+                    int r;
+                    while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+                } finally {
+                    try { out.close(); } catch (Exception ignored) { }
+                }
+                //noinspection ResultOfMethodCallIgnored
+                b.delete();
+                n++;
+            } catch (Exception e) {
+                toast("恢复失败：" + e.getMessage());
+                return;
+            }
+        }
+        toast("已恢复优化前的 APK（" + n + " 个）");
     }
 
     private static String fmtSize(long bytes) {
@@ -1912,6 +2037,7 @@ public final class MainActivity extends Activity {
         }
         addMenu(labels, actions, "项目列表", this::backToProjects);
         addMenu(labels, actions, "安装 APK", this::installBuiltApk);
+        addMenu(labels, actions, "优化已构建 APK（手动）", this::optimizeBuiltApkNow);
         addMenu(labels, actions, "工具链设置（JDK / Gradle）", this::openToolchain);
         addMenu(labels, actions, "设备存储 / 存储权限", this::requestStorageAccess);
         addMenu(labels, actions, "新建文件", () -> {
@@ -1923,6 +2049,7 @@ public final class MainActivity extends Activity {
         addMenu(labels, actions, "保存", this::saveCurrent);
         addMenu(labels, actions, "全部保存", this::saveAll);
         addMenu(labels, actions, "上次 APK 优化报告", this::showLastOptReport);
+        addMenu(labels, actions, "恢复优化前 APK（备份 .orig）", this::restoreOptBackup);
         addMenu(labels, actions, "Git 面板", () -> selectToolTab(TOOL_GIT));
         addMenu(labels, actions, "扩展管理", this::openExtensions);
         addMenu(labels, actions, "清屏终端", () -> sessionWrite("\u001b[H\u001b[2J"));

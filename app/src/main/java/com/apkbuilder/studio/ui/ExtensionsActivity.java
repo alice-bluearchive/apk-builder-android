@@ -389,12 +389,25 @@ public final class ExtensionsActivity extends Activity {
                 }
             }
         }
+        StringBuilder optNames = new StringBuilder();
+        int optN = 0;
+        if (info.enabled) {
+            for (ExtensionManager.ApkOptEntry o : ext.apkOptimizers()) {
+                if (info.id.equals(o.extId)) {
+                    optNames.append(optNames.length() == 0 ? "" : "、").append(o.name);
+                    optN++;
+                }
+            }
+        }
         String msg = "id: " + info.id
                 + "\n版本: " + info.version
                 + (info.author.isEmpty() ? "" : "\n作者: " + info.author)
-                + "\n状态: " + (info.enabled ? "已启用 · " + n + " 个命令" : "已停用")
+                + "\n状态: " + (info.enabled
+                        ? "已启用 · " + n + " 个命令" + (optN > 0 ? " · " + optN + " 个 APK 优化器" : "")
+                        : "已停用")
                 + "\n入口: " + info.entryClass
                 + (cmds.length() > 0 ? "\n命令:" + cmds : "")
+                + (optN > 0 ? "\nAPK 优化器（构建后自动执行）: " + optNames : "")
                 + (info.description.isEmpty() ? "" : "\n\n" + info.description);
 
         new AlertDialog.Builder(this)

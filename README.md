@@ -439,26 +439,32 @@ classes.dex    d8 --min-api 24 转出来的扩展自己的类
 立刻生效，所以 `setEditorText(...)` 后紧跟 `saveCurrentFile()` 是同一个文本；在后台线程调用会自动
 post 到 UI 线程（`saveCurrentFile()` 会等最多 3 秒拿返回值）。
 
-### 构建后 APK 优化器（v1.16）
+### 构建后 APK 优化器（v1.16，v1.17 增强）
 
 扩展可以注册 APK 优化器，对「构建出来的 APK 本身」做处理 —— 和 VS Code 扩展挂构建钩子一个思路：
 
 ```
 ▶ 构建 → gradle assembleDebug（成功退出）→ 扩展优化器按顺序改条目 → 写新 zip
-       → zipalign -f -p 4 → apksigner sign（debug key）→ 原子替换原 APK → 弹出「APK 优化报告」
+       → zipalign -f -p 4 → apksigner sign（debug key）→ apksigner verify 自检
+       → 备份原 APK（*.apk.orig）→ 原子替换原 APK → 弹出「APK 优化报告」
 ```
 
 - **怎么感知构建结束**：build 命令末尾追加 `; echo $? > "$HOME/.termide_last_build"`，
   宿主每 400ms 轮询这个文件，读到退出码且为 0 时找本次新写的 `app/build/outputs/apk/**/*.apk` 来优化。
+- **手动重跑**：`⋯` 菜单 / 命令面板的「优化已构建 APK（手动）」不重新构建，直接对当前工程
+  `app/build/outputs/apk` 里已有的 APK 跑一遍流水线（装好扩展后想立刻试、或想重跑时用）。
 - **改完为什么还能装**：APK 是带签名的 zip，改任何条目原签名都失效。宿主自动 `zipalign`（4 字节对齐，
   `-p` 页对齐 .so）后，用设备上 build-tools 自带的 `lib/apksigner.jar`（纯 Java CLI）在用户态 JDK 上
   执行 `ApkSignerTool sign --ks ~/.android/debug.keystore`（AGP 生成的那把 debug 证书，密码 `android`）
-  重新签出 v2+v3 签名；和原 debug 包同签名，可直接覆盖安装。
+  重新签出 v2+v3 签名；**签完再 `apksigner verify` 自检一遍**，不通过就保留原 APK 不动。
 - **优化器安全**：`ApkEdit` 保持原条目顺序与压缩方式（`resources.arsc` / `.so` 的 STORED 不破坏，CRC 重算），
   单个优化器抛异常会回滚它自己的改动并记入失败项；`AndroidManifest.xml` / `resources.arsc` / `classes*.dex`
   受保护；流水线任何一步失败都保留原 APK 不动。
-- **报告**：有改动或失败时弹「APK 优化报告」（每个优化器的说明 + `ctx.log` 明细 + 前后大小 / 百分比 / 耗时）；
-  没改动只 toast。`⋯` 菜单里「上次 APK 优化报告」可以回看。
+- **备份 / 恢复**：第一次优化某 APK 前把原包备份为 `<名字>.apk.orig`（重新构建后自动换成新原件）；
+  `⋯` 菜单「恢复优化前 APK（备份 .orig）」一键还原（可以不用重新构建就退回未优化的包）。
+- **报告**：有改动或失败时弹「APK 优化报告」（每个优化器的说明 + 耗时 + `ctx.log` 明细 + 前后大小 / 百分比 / 耗时）；
+  没改动只 toast。报告保存到 `files/last_opt_report.txt`，重启 App 后 `⋯` 菜单「上次 APK 优化报告」仍可回看。
+- **扩展详情**：扩展管理页点开扩展，会列出它注册的 APK 优化器名（构建后自动执行）。
 - **APK Slim 示例**：注册了两个优化器 —— `清冗余条目`（META-INF 根下的旧签名 / `.version` / `.kotlin_module`、
   `kotlin-tooling-metadata.json`、`DebugProbesKt.bin`）和 `去掉本机用不到的 ABI`（按本机
   `Build.SUPPORTED_ABIS` 删掉 `lib/<其他abi>/`，自用省体积；要分享给别的机型就停用这个扩展）。

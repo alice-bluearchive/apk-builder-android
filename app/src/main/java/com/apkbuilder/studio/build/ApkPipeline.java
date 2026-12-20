@@ -128,7 +128,29 @@ public final class ApkPipeline {
                 return r;
             }
 
-            /* 4) 原子替换：先拷成同目录 .optnew，再删旧改名，避免替换中途留下半截 APK */
+            /* 3.5) 自检：签完再 verify 一遍，确认新签名能过校验；不通过就保留原 APK 不动 */
+            CmdOut vr = run(bs, work,
+                    java.getAbsolutePath(),
+                    "-cp", apksigner.getAbsolutePath(),
+                    "com.android.apksigner.ApkSignerTool", "verify",
+                    "--min-sdk-version", "24",
+                    signed.getAbsolutePath());
+            if (vr.code != 0) {
+                r.ok = false;
+                r.error = "重新签名后自检不通过（退出码 " + vr.code + "）：" + tail(vr.text, 400);
+                return r;
+            }
+
+            /* 4) 备份 + 原子替换：第一次优化前留一份 *.apk.orig（重新构建后会被新原件替换），
+               再拷成同目录 .optnew、删旧改名，避免替换中途留下半截 APK */
+            File backup = new File(apk.getParentFile(), apk.getName() + ".orig");
+            if (!backup.exists()) {
+                try {
+                    copy(apk, backup);
+                    r.lines.add("原 APK 已备份为 " + backup.getName() + "（可在 ⋯ 菜单恢复）");
+                } catch (IOException ignored) {
+                }
+            }
             File staging = new File(apk.getParentFile(), apk.getName() + ".optnew");
             copy(signed, staging);
             //noinspection ResultOfMethodCallIgnored
